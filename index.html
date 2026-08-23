@@ -4,9 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>奇美拉国际象棋 - Chimera Chess 12x8</title>
-<!-- WebRTC P2P 引擎 -->
+<!-- WebRTC P2P 引擎 (PeerJS：负责 SDP/ICE 信令交换，独立于 MQTT broker) -->
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<!-- MQTT 引擎 (用于默认联机、公共大厅广播与观战) -->
+<!-- MQTT 引擎 (仅用于大厅信标广播；房间信令走 PeerJS，互不依赖) -->
 <script src="https://unpkg.com/mqtt@5.3.5/dist/mqtt.min.js"></script>
 
 <style>
@@ -29,6 +29,13 @@
         --check: #b3372f;
         --accent: #35507a;
         --accent-hover: #26395a;
+        --subtle-bg: rgba(0,0,0,0.03);
+        --subtle-bg-2: rgba(0,0,0,0.06);
+        --subtle-border: rgba(0,0,0,0.08);
+        --modal-overlay: rgba(20,16,12,0.65);
+        --shadow-soft: rgba(0,0,0,0.25);
+        --shadow-strong: rgba(0,0,0,0.4);
+        --piece-shadow: rgba(0,0,0,0.45);
     }
 
     [data-theme="emerald"] {
@@ -49,6 +56,13 @@
         --check: #ad2828;
         --accent: #2d5a43;
         --accent-hover: #1e3d2d;
+        --subtle-bg: rgba(0,0,0,0.03);
+        --subtle-bg-2: rgba(0,0,0,0.06);
+        --subtle-border: rgba(0,0,0,0.08);
+        --modal-overlay: rgba(20,16,12,0.65);
+        --shadow-soft: rgba(0,0,0,0.25);
+        --shadow-strong: rgba(0,0,0,0.4);
+        --piece-shadow: rgba(0,0,0,0.45);
     }
 
     [data-theme="ink"] {
@@ -69,6 +83,13 @@
         --check: #a82e2e;
         --accent: #3a4759;
         --accent-hover: #252e3b;
+        --subtle-bg: rgba(0,0,0,0.03);
+        --subtle-bg-2: rgba(0,0,0,0.06);
+        --subtle-border: rgba(0,0,0,0.08);
+        --modal-overlay: rgba(20,16,12,0.65);
+        --shadow-soft: rgba(0,0,0,0.25);
+        --shadow-strong: rgba(0,0,0,0.4);
+        --piece-shadow: rgba(0,0,0,0.45);
     }
 
     [data-theme="midnight"] {
@@ -89,6 +110,13 @@
         --check: #cc3f37;
         --accent: #496d9e;
         --accent-hover: #335077;
+        --subtle-bg: rgba(255,255,255,0.04);
+        --subtle-bg-2: rgba(255,255,255,0.08);
+        --subtle-border: rgba(255,255,255,0.1);
+        --modal-overlay: rgba(0,0,0,0.8);
+        --shadow-soft: rgba(0,0,0,0.5);
+        --shadow-strong: rgba(0,0,0,0.7);
+        --piece-shadow: rgba(0,0,0,0.6);
     }
 
     [data-theme="ruby"] {
@@ -109,6 +137,13 @@
         --check: #b82323;
         --accent: #6e2e38;
         --accent-hover: #4d1c24;
+        --subtle-bg: rgba(0,0,0,0.03);
+        --subtle-bg-2: rgba(0,0,0,0.06);
+        --subtle-border: rgba(0,0,0,0.08);
+        --modal-overlay: rgba(20,16,12,0.65);
+        --shadow-soft: rgba(0,0,0,0.25);
+        --shadow-strong: rgba(0,0,0,0.4);
+        --piece-shadow: rgba(0,0,0,0.45);
     }
 
     * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
@@ -141,11 +176,11 @@
         line-height: 1.2;
     }
     .header-titles p {
-        font-size: 0.76rem;
+        font-size: 0.4rem;
         color: var(--ink-soft);
-        letter-spacing: 1.2px;
+        letter-spacing: 1.0px;
     }
-    .header-actions { display: flex; gap: 6px; align-items: center; }
+    .header-actions { display: flex; gap: 5px; align-items: center; }
 
     .layout { 
         display: flex; 
@@ -182,29 +217,29 @@
         align-items: center;
         transition: background 0.2s;
     }
-    .status-bar.check { background: var(--check); color: #fff; border-color: #7c241e; }
-    .status-bar.mate  { background: #7c1d16; color: #f5e6c8; }
-    .status-bar.draw  { background: #8a8474; color: #fff; }
+    .status-bar.check { background: var(--check); color: var(--panel); border-color: var(--check); }
+    .status-bar.mate  { background: var(--check); color: var(--panel); }
+    .status-bar.draw  { background: var(--ink-soft); color: var(--panel); }
     #aiStatus { font-size: 0.8rem; color: var(--ink-soft); font-weight: 400; }
 
     .double-banner {
         display: none;
         width: 100%;
         padding: 6px 10px;
-        background: #e6efe9;
+        background: color-mix(in srgb, var(--overlap) 15%, var(--panel));
         border: 1px solid var(--overlap);
         justify-content: space-between;
         align-items: center;
         font-size: 0.84rem;
         font-weight: 600;
-        color: #1f4a46;
+        color: var(--overlap);
     }
     .double-banner.active { display: flex; }
 
     .board-frame {
         position: relative;
         border: clamp(3px, 0.8vw, 6px) solid var(--board-edge);
-        box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+        box-shadow: 0 4px 12px var(--shadow-strong);
         width: 100%;
         aspect-ratio: 12 / 8;
         display: flex;
@@ -234,7 +269,7 @@
     .square.last-to, .demo-cell.last-to   { background: var(--last-to) !important; }
     .square.last-mid, .demo-cell.last-mid  { background: var(--last-mid) !important; }
     .square.in-check  { background: var(--check) !important; }
-    .square.mid-path, .demo-cell.mid-path  { box-shadow: inset 0 0 0 clamp(2px, 0.5vw, 4px) rgba(47, 111, 106, 0.8); }
+    .square.mid-path, .demo-cell.mid-path  { box-shadow: inset 0 0 0 clamp(2px, 0.5vw, 4px) color-mix(in srgb, var(--overlap) 80%, transparent); }
 
     .coord {
         position: absolute;
@@ -247,30 +282,30 @@
     }
     .coord-rank { top: 2px; left: 2px; }
     .coord-file { bottom: 1px; right: 2px; }
-    .square.light .coord { color: rgba(0,0,0,0.4); }
-    .square.dark  .coord { color: rgba(255,255,255,0.65); }
+    .square.light .coord { color: color-mix(in srgb, var(--board-dark) 50%, transparent); }
+    .square.dark  .coord { color: color-mix(in srgb, var(--board-light) 65%, transparent); }
 
     /* 落点参考点标记 */
     .square.move-target::after, .demo-cell.move-target::after {
         content: '';
         width: 26%; height: 26%;
         border-radius: 50%;
-        background: rgba(40, 32, 24, 0.35);
+        background: color-mix(in srgb, var(--ink) 35%, transparent);
         position: absolute; z-index: 5;
     }
     .square.capture-target::after, .demo-cell.capture-target::after {
         content: '';
         width: 68%; height: 68%;
         border-radius: 50%;
-        border: clamp(2px, 0.5vw, 4px) solid rgba(50, 30, 20, 0.6);
+        border: clamp(2px, 0.5vw, 4px) solid color-mix(in srgb, var(--ink) 60%, transparent);
         position: absolute; z-index: 5;
     }
     .square.overlap-target::after, .demo-cell.overlap-target::after {
         content: '';
         width: 58%; height: 58%;
         border-radius: 50%;
-        border: clamp(2px, 0.5vw, 3px) solid rgba(47, 111, 106, 0.9);
-        box-shadow: inset 0 0 0 clamp(1px, 0.3vw, 3px) rgba(47, 111, 106, 0.45);
+        border: clamp(2px, 0.5vw, 3px) solid color-mix(in srgb, var(--overlap) 90%, transparent);
+        box-shadow: inset 0 0 0 clamp(1px, 0.3vw, 3px) color-mix(in srgb, var(--overlap) 45%, transparent);
         position: absolute; z-index: 5;
     }
     .square.fusion-target::after, .demo-cell.fusion-target::after {
@@ -278,7 +313,7 @@
         width: 50%; height: 50%;
         border-radius: 50%;
         background: var(--fusion);
-        color: #fff;
+        color: var(--panel);
         font-family: Georgia, serif;
         font-weight: 700;
         font-size: clamp(10px, 2.2vw, 16px);
@@ -294,7 +329,7 @@
         display: flex; justify-content: center; align-items: center;
         position: relative; z-index: 2;
     }
-    .piece svg { width: 100%; height: 100%; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.45)); }
+    .piece svg { width: 100%; height: 100%; filter: drop-shadow(0 1px 2px var(--piece-shadow)); }
     .piece .badge {
         position: absolute;
         bottom: -1px; right: -2px;
@@ -302,14 +337,14 @@
         font-weight: 700;
         font-size: clamp(7px, 1.3vw, 9px);
         line-height: 1.1;
-        background: #4a3826;
-        color: #f5edd8;
+        background: var(--board-edge);
+        color: var(--panel);
         padding: 1px 2px;
-        border: 1px solid #f5edd8;
+        border: 1px solid var(--panel);
         letter-spacing: 0.5px;
         white-space: nowrap;
     }
-    .piece.royal .badge { background: #7c241e; }
+    .piece.royal .badge { background: var(--check); }
 
     /* 动态平滑移动元素 */
     .anim-flying-piece {
@@ -364,8 +399,8 @@
     
     button {
         background: var(--accent);
-        color: #fff;
-        border: 1px solid rgba(0,0,0,0.25);
+        color: var(--panel);
+        border: 1px solid var(--subtle-border);
         padding: 5px 10px;
         font-size: 0.82rem;
         font-weight: 600;
@@ -379,8 +414,8 @@
         color: var(--ink);
         border: 1px solid var(--ink-soft);
     }
-    button.secondary:hover { background: rgba(0,0,0,0.06); }
-    button.mode.active, button.diff.active { background: var(--accent-hover); color: #fff; }
+    button.secondary:hover { background: var(--subtle-bg-2); }
+    button.mode.active, button.diff.active { background: var(--accent-hover); color: var(--panel); }
     button.mode:not(.active), button.diff:not(.active) { opacity: 0.72; }
 
     /* 着法记录 */
@@ -396,12 +431,12 @@
         font-weight: 700;
         color: var(--ink-soft);
     }
-    .log-row:nth-child(even) { background: rgba(0,0,0,0.04); }
+    .log-row:nth-child(even) { background: var(--subtle-bg); }
     .log-n { color: var(--ink-soft); }
     .history-box {
         height: 120px;
         overflow-y: auto;
-        background: rgba(0,0,0,0.02);
+        background: var(--subtle-bg);
         border: 1px solid var(--panel-border);
     }
 
@@ -414,7 +449,7 @@
     .chat-box {
         height: 120px;
         overflow-y: auto;
-        background: rgba(0,0,0,0.02);
+        background: var(--subtle-bg);
         border: 1px solid var(--panel-border);
         padding: 6px;
         font-size: 0.8rem;
@@ -425,7 +460,7 @@
     }
     .chat-msg { word-break: break-all; }
     .chat-msg.sys { color: var(--ink-soft); font-style: italic; font-size: 0.76rem; }
-    .chat-msg.spec { color: #5a4b7a; }
+    .chat-msg.spec { color: var(--fusion); }
     .chat-msg.player { color: var(--accent); font-weight: 600; }
     .chat-controls { display: flex; gap: 4px; }
     .chat-input {
@@ -433,15 +468,15 @@
         padding: 4px 6px;
         font-size: 0.8rem;
         border: 1px solid var(--panel-border);
-        background: #fff;
-        color: #000;
+        background: var(--panel);
+        color: var(--ink);
     }
 
     /* 悔棋超时倒计时弹窗 */
     .undo-request-box {
         display: none;
-        background: #fdf5e6;
-        border: 1px solid #c99c47;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
         padding: 8px 10px;
         font-size: 0.82rem;
         flex-direction: column;
@@ -451,14 +486,14 @@
     .undo-timer-bar {
         width: 100%;
         height: 4px;
-        background: #e2cca0;
+        background: var(--board-light);
         position: relative;
         overflow: hidden;
     }
     .undo-timer-fill {
         position: absolute;
         left: 0; top: 0; bottom: 0;
-        background: #9c6c19;
+        background: var(--board-dark);
         width: 100%;
         transition: width 1s linear;
     }
@@ -470,7 +505,7 @@
         left: 0; top: 0; right: 0; bottom: 0;
         width: 100%; height: 100%;
         height: 100dvh; /* 适配移动端动态可视高度，扣除浏览器底栏 */
-        background: rgba(20, 16, 12, 0.65);
+        background: var(--modal-overlay);
         backdrop-filter: blur(5px);
         z-index: 100;
         justify-content: center;
@@ -482,7 +517,7 @@
     .modal-dialog {
         background: var(--panel);
         border: 2px solid var(--panel-border);
-        box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+        box-shadow: 0 8px 24px var(--shadow-strong);
         width: 100%;
         max-width: 680px;
         max-height: 88vh;
@@ -490,17 +525,21 @@
         flex-direction: column;
         border-radius: 3px;
         overflow: hidden;
+        min-height: 0;
     }
 
     /* 针对手机/移动端的精准定位 */
     @media (max-width: 768px) {
         .modal-overlay {
-            align-items: flex-start; /* 移动端靠顶部对齐，彻底消除下沉偏位 */
+            align-items: flex-start;
             padding: 8px 6px;
-            padding-top: max(8px, env(safe-area-inset-top)); /* 适配刘海屏 */
+            padding-top: max(8px, env(safe-area-inset-top));
         }
         .modal-dialog {
-            max-height: calc(100dvh - 16px) !important; /* 确保整个弹窗完整容纳在屏幕内 */
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            max-height: calc(100dvh - 16px) !important;
         }
     }
     .modal-header {
@@ -509,7 +548,8 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
-        background: rgba(0,0,0,0.03);
+        background: var(--subtle-bg);
+        flex-shrink: 0;
     }
     .modal-header h3 {
         font-family: Georgia, serif;
@@ -520,10 +560,10 @@
         padding: 14px;
         overflow-y: auto;
         flex: 1;
-        min-height: 0; /* 关键：让 Flexbox 正确识别滚动区域边界 */
-        overscroll-behavior: contain; /* 关键：阻止滚轮/触控手势穿透滑到背景 */
+        min-height: 0;
+        overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
-        outline: none; /* 获得焦点时不显示外层虚线框 */
+        outline: none;
     }
 
     /* ---------- 规则书 (凸起式标签页) ---------- */
@@ -531,13 +571,16 @@
         display: flex;
         gap: 4px;
         padding: 6px 14px 0 14px;
-        background: rgba(0,0,0,0.06);
+        background: var(--subtle-bg-2);
         border-bottom: 1px solid var(--panel-border);
         overflow-x: auto;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+        -webkit-overflow-scrolling: touch;
     }
     .rule-tab {
-        padding: 6px 12px;
-        background: rgba(0,0,0,0.08);
+        padding: 2px 12px 10px 12px;
+        background: var(--subtle-bg-2);
         border: 1px solid var(--panel-border);
         border-bottom: none;
         border-radius: 4px 4px 0 0;
@@ -568,14 +611,14 @@
         font-size: 0.95rem;
         margin: 12px 0 6px 0;
         color: var(--accent);
-        border-bottom: 1px solid rgba(0,0,0,0.08);
+        border-bottom: 1px solid var(--subtle-border);
         padding-bottom: 3px;
     }
     .rule-content p { margin-bottom: 6px; }
     .rule-content ul, .rule-content ol { padding-left: 22px; margin: 4px 0 8px 0; }
     .rule-content li { margin-bottom: 4px; }
     .rule-content code {
-        background: rgba(0,0,0,0.06);
+        background: var(--subtle-bg-2);
         padding: 1px 4px;
         font-size: 0.8rem;
         border-radius: 2px;
@@ -590,7 +633,7 @@
         width: 100%;
         max-width: 440px;
         position: relative;
-        box-shadow: 0 3px 8px rgba(0,0,0,0.25);
+        box-shadow: 0 3px 8px var(--shadow-soft);
     }
     .rule-demo-grid { 
         display: grid; 
@@ -620,7 +663,7 @@
         display: none;
         position: absolute;
         z-index: 60;
-        background: rgba(30, 24, 18, 0.7);
+        background: var(--modal-overlay);
         border-radius: 3px;
         padding: 4px;
     }
@@ -642,7 +685,7 @@
     /* 大厅房间列表 */
     .room-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-top: 8px; }
     .room-table th, .room-table td { padding: 6px 8px; border: 1px solid var(--panel-border); text-align: left; }
-    .room-table th { background: rgba(0,0,0,0.04); }
+    .room-table th { background: var(--subtle-bg); }
 </style>
 </head>
 <body>
@@ -650,7 +693,7 @@
     <header>
         <div class="header-titles">
             <h1 id="uiTitle">奇美拉国际象棋</h1>
-            <p id="uiSubtitle">Chimera Chess · 12×8</p>
+            <p id="uiSubtitle">A 12×8 Tactical Chess Variant featuring Compound Evolution</p>
         </div>
         <div class="header-actions">
             <button id="btnOpenRules" class="secondary" style="padding:4px 8px;">规则指南</button>
@@ -704,6 +747,18 @@
                 </div>
             </div>
 
+            <div id="undoRequestBox" class="undo-request-box">
+                <div style="display:flex;justify-content:space-between;border-bottom:1px solid var(--panel-border);font-weight:700;">
+                    <span id="undoPromptText">对方请求悔棋...</span>
+                    <span id="undoTimerText">15s</span>
+                </div>
+                <div class="undo-timer-bar"><div id="undoTimerFill" class="undo-timer-fill"></div></div>
+                <div class="btn-row" style="margin-top:2px;">
+                    <button id="btnAcceptUndo" style="padding:2px 8px;font-size:0.78rem;">同意</button>
+                    <button id="btnRejectUndo" class="secondary" style="padding:2px 8px;font-size:0.78rem;">拒绝</button>
+                </div>
+            </div>
+
             <div class="panel">
                 <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--panel-border);padding-bottom:5px;margin-bottom:8px;">
                     <h2 id="uiLogTitle" style="border-bottom:none;padding-bottom:0;margin-bottom:0;">着 法 记 录</h2>
@@ -713,7 +768,7 @@
                 <div id="historyLog" class="history-box"></div>
             </div>
 
-            <!-- 联机聊天栏 & 协商区 -->
+            <!-- 联机聊天栏 -->
             <div class="panel chat-panel" id="chatContainer">
                 <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--panel-border);padding-bottom:4px;">
                     <h2 id="uiChatTitle" style="border-bottom:none;margin-bottom:0;padding-bottom:0;">联 机 频 道</h2>
@@ -729,19 +784,6 @@
                     <input id="chatInput" class="chat-input" placeholder="输入消息..." maxlength="80" />
                     <button id="btnSendChat" style="padding:3px 8px;font-size:0.78rem;">发送</button>
                 </div>
-
-                <!-- 悔棋请求 15秒倒计时卡片 -->
-                <div id="undoRequestBox" class="undo-request-box">
-                    <div style="display:flex;justify-content:space-between;font-weight:700;">
-                        <span id="undoPromptText">对方请求悔棋...</span>
-                        <span id="undoTimerText">15s</span>
-                    </div>
-                    <div class="undo-timer-bar"><div id="undoTimerFill" class="undo-timer-fill"></div></div>
-                    <div class="btn-row" style="margin-top:2px;">
-                        <button id="btnAcceptUndo" style="padding:2px 8px;font-size:0.78rem;background:#2d6a4f;">同意</button>
-                        <button id="btnRejectUndo" class="secondary" style="padding:2px 8px;font-size:0.78rem;">拒绝</button>
-                    </div>
-                </div>
             </div>
         </aside>
     </div>
@@ -755,21 +797,13 @@
             <button id="btnCloseLobby" class="secondary" style="padding:2px 6px;">✕</button>
         </div>
         <div class="modal-body">
-            <div id="resumeSessionBox" style="display:none;margin-bottom:12px;padding:8px 10px;background:#fdf5e6;border:1px solid #c99c47;font-size:0.82rem;">
+            <div id="resumeSessionBox" style="display:none;margin-bottom:12px;padding:8px 10px;background:var(--panel);border:1px solid var(--panel-border);font-size:0.82rem;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                     <strong id="uiResumeSessionTitle">恢复上次对局</strong>
                     <button id="btnDismissResume" class="secondary" style="padding:1px 6px;font-size:0.72rem;">忽略并清除</button>
                 </div>
                 <div id="uiResumeSessionDesc" style="margin-bottom:6px;">检测到未结束的在线房间...</div>
                 <button id="btnResumeSession" style="padding:3px 10px;font-size:0.8rem;">重新加入</button>
-            </div>
-
-            <div style="margin-bottom:12px;background:rgba(0,0,0,0.03);padding:8px;border:1px solid var(--panel-border);">
-                <div style="font-weight:700;margin-bottom:6px;" id="uiLobbyProtoLabel">通讯引擎模式：</div>
-                <div class="btn-row">
-                    <label><input type="radio" name="netProto" value="mqtt" checked /> MQTT </label>
-                    <label style="margin-left:12px;"><input type="radio" name="netProto" value="webrtc" /> WebRTC </label>
-                </div>
             </div>
 
             <div style="margin-bottom:12px;border-bottom:1px solid var(--panel-border);padding-bottom:10px;">
@@ -846,8 +880,8 @@
                 <select id="selPieceSet" style="width:100%;padding:4px 6px;">
                     <option value="standard">经典矢量 (Standard Vector)</option>
                     <option value="minimal">现代简雅 (Minimalist Outline)</option>
-                    <option value="custom1">自定义槽位 A (待上传)</option>
-                    <option value="custom2">自定义槽位 B (待上传)</option>
+                    <option value="custom1">自定义槽位 A</option>
+                    <option value="custom2">自定义槽位 B</option>
                 </select>
             </div>
 
@@ -885,7 +919,7 @@
 const I18N = {
     'zh': {
         title: "奇美拉国际象棋",
-        subtitle: "Chimera Chess · 12×8",
+        subtitle: "A 12×8 Tactical Chess Variant featuring Compound Evolution",
         rules: "规则指南",
         settings: "设置",
         pvp: "双人对弈",
@@ -960,16 +994,16 @@ const I18N = {
         settingsTitle: "设 置",
         themeLabel: "棋盘色彩主题",
         pieceSetLabel: "棋子外观样式",
-        langLabel: "界面语言 (Language)",
-        theme_classic: "古典羊皮纸 (Classic Wood)",
-        theme_emerald: "翡翠墨绿 (Tournament Emerald)",
-        theme_ink: "水墨青石 (Slate Ink)",
-        theme_midnight: "黑曜深空 (Midnight Dark)",
-        theme_ruby: "红木朱砂 (Sandalwood Ruby)",
-        piece_standard: "经典矢量 (Standard Vector)",
-        piece_minimal: "现代简雅 (Minimalist Outline)",
-        piece_custom1: "自定义槽位 A (待上传)",
-        piece_custom2: "自定义槽位 B (待上传)",
+        langLabel: "界面语言-Language)",
+        theme_classic: "古典羊皮纸",
+        theme_emerald: "翡翠墨绿",
+        theme_ink: "水墨青石",
+        theme_midnight: "黑曜深空",
+        theme_ruby: "红木朱砂",
+        piece_standard: "经典矢量",
+        piece_minimal: "现代简雅",
+        piece_custom1: "自定义槽位 A",
+        piece_custom2: "自定义槽位 B",
         rulesTitle: "奇美拉国际象棋 · 规则全典",
         replayAnim: "重新播放演示",
         ruleTabBasic: "基本概念",
@@ -996,11 +1030,20 @@ const I18N = {
         senderLocal: "本地",
         roomStatusFull: "对局中",
         msgBrokerFallback: "主服务器连接失败，已切换备用节点",
-        msgConnLost: "网络连接已断开，正在尝试重连…"
+        msgConnLost: "网络连接已断开，正在尝试重连…",
+        msgPeerLeft: "对手已主动断开连接，已切回本地模式",
+        msgPeerUnavailable: "房间不存在或房主已下线，请确认房间码",
+        msgPeerMaybeOffline: "对手可能已掉线（>15s 无心跳），等待重连…",
+        msgPeerReconnected: "对手已重新连接",
+        msgYouRejoined: "已重新加入房间，正在同步局面…",
+        msgPlayerLeftWaiting: "对手已断开，等待重连中…",
+        msgHostGoneWaiting: "房主已断开，等待接管房间…",
+        msgTookOverHost: "已接管房间成为新房主",
+        msgRoomTakenOver: "房间已被对方接管，正在以玩家身份加入…"
     },
     'en': {
         title: "Chimera Chess",
-        subtitle: "Chimera Chess · 12×8",
+        subtitle: "A 12×8 Tactical Chess Variant featuring Compound Evolution",
         rules: "Rulebook",
         settings: "Settings",
         pvp: "Pass & Play",
@@ -1052,7 +1095,7 @@ const I18N = {
         copyRoom: "Copy",
         waitingPlayer: "(Waiting for opponent...)",
         roomCodeLabel: "Room Code:",
-        publicRooms: "Public Rooms (MQTT)",
+        publicRooms: "Public Rooms",
         refresh: "Scan",
         joinBtn: "Join",
         spectateBtn: "Watch",
@@ -1083,8 +1126,8 @@ const I18N = {
         theme_ruby: "Sandalwood Ruby",
         piece_standard: "Standard Vector",
         piece_minimal: "Minimalist Outline",
-        piece_custom1: "Custom Slot A (待上传)",
-        piece_custom2: "Custom Slot B (待上传)",
+        piece_custom1: "Custom Slot A",
+        piece_custom2: "Custom Slot B",
         rulesTitle: "Chimera Chess · Complete Rules",
         replayAnim: "Replay Demo",
         ruleTabBasic: "Basics",
@@ -1111,11 +1154,20 @@ const I18N = {
         senderLocal: "Local",
         roomStatusFull: "In Progress",
         msgBrokerFallback: "Primary broker unreachable, switched to backup",
-        msgConnLost: "Connection lost, reconnecting…"
+        msgConnLost: "Connection lost, reconnecting…",
+        msgPeerLeft: "Opponent has disconnected. Switched to local mode.",
+        msgPeerUnavailable: "Room not found or host is offline. Please check the room code.",
+        msgPeerMaybeOffline: "Opponent may be offline (>15s no heartbeat). Waiting for reconnect…",
+        msgPeerReconnected: "Opponent reconnected",
+        msgYouRejoined: "Rejoined the room, syncing state…",
+        msgPlayerLeftWaiting: "Opponent disconnected, waiting for reconnect…",
+        msgHostGoneWaiting: "Host disconnected, waiting to take over room…",
+        msgTookOverHost: "Took over the room as new host",
+        msgRoomTakenOver: "Room was taken over, joining as player…"
     },
     'fr': {
         title: "Échecs Chimère",
-        subtitle: "Chimera Chess · 12×8",
+        subtitle: "A 12×8 Tactical Chess Variant featuring Compound Evolution",
         rules: "Règles",
         settings: "Paramètres",
         pvp: "Partie locale",
@@ -1167,7 +1219,7 @@ const I18N = {
         copyRoom: "Copier",
         waitingPlayer: "(En attente d'un adversaire...)",
         roomCodeLabel: "Code du salon :",
-        publicRooms: "Salons publics (MQTT)",
+        publicRooms: "Salons publics",
         refresh: "Actualiser",
         joinBtn: "Rejoindre",
         spectateBtn: "Observer",
@@ -1226,11 +1278,20 @@ const I18N = {
         senderLocal: "Local",
         roomStatusFull: "En cours",
         msgBrokerFallback: "Serveur principal injoignable, bascule vers le secours",
-        msgConnLost: "Connexion perdue, reconnexion en cours…"
+        msgConnLost: "Connexion perdue, reconnexion en cours…",
+        msgPeerLeft: "L'adversaire s'est déconnecté. Retour au mode local.",
+        msgPeerUnavailable: "Salon introuvable ou hôte hors ligne. Veuillez vérifier le code.",
+        msgPeerMaybeOffline: "Adversaire potentiellement hors-ligne (>15s sans signal). En attente…",
+        msgPeerReconnected: "Adversaire reconnecté",
+        msgYouRejoined: "Salon rejoint, synchronisation en cours…",
+        msgPlayerLeftWaiting: "Adversaire déconnecté, en attente de reconnexion…",
+        msgHostGoneWaiting: "Hôte déconnecté, prise en charge du salon…",
+        msgTookOverHost: "Vous avez repris le salon en tant que nouvel hôte",
+        msgRoomTakenOver: "Le salon a été repris, connexion en tant que joueur…"
     },
     'ru': {
         title: "Шахматы Химера",
-        subtitle: "Chimera Chess · 12×8",
+        subtitle: "A 12×8 Tactical Chess Variant featuring Compound Evolution",
         rules: "Правила",
         settings: "Настройки",
         pvp: "Игра вдвоем",
@@ -1282,7 +1343,7 @@ const I18N = {
         copyRoom: "Копировать",
         waitingPlayer: "(Ожидание соперника...)",
         roomCodeLabel: "Код комнаты:",
-        publicRooms: "Открытые комнаты (MQTT)",
+        publicRooms: "Открытые комнаты",
         refresh: "Обновить",
         joinBtn: "Войти",
         spectateBtn: "Смотреть",
@@ -1341,7 +1402,16 @@ const I18N = {
         senderLocal: "Локально",
         roomStatusFull: "Игра идёт",
         msgBrokerFallback: "Основной сервер недоступен, переключение на запасной",
-        msgConnLost: "Соединение потеряно, переподключение…"
+        msgConnLost: "Соединение потеряно, переподключение…",
+        msgPeerLeft: "Соперник отключился. Возврат в локальный режим.",
+        msgPeerUnavailable: "Комната не найдена или хост не в сети. Проверьте код комнаты.",
+        msgPeerMaybeOffline: "Соперник, возможно, не в сети (>15с без отклика). Ожидание…",
+        msgPeerReconnected: "Соперник переподключился",
+        msgYouRejoined: "Повторный вход в комнату, синхронизация…",
+        msgPlayerLeftWaiting: "Соперник отключился, ожидание переподключения…",
+        msgHostGoneWaiting: "Хост отключился, ожидание接管 комнаты…",
+        msgTookOverHost: "Вы стали новым хостом комнаты",
+        msgRoomTakenOver: "Комната передана, подключение в качестве игрока…"
     }
 };
 
@@ -1439,7 +1509,6 @@ function applyTranslations() {
     document.getElementById('undoPromptText').textContent = t('undoPrompt');
 
     document.getElementById('uiLobbyTitle').textContent = t('lobbyTitle');
-    document.getElementById('uiLobbyProtoLabel').textContent = t('protoLabel');
     document.getElementById('uiCreateRoomTitle').textContent = t('createRoom');
     document.getElementById('uiHostColorLabel').textContent = t('hostColor');
     const selHostColor = document.getElementById('selHostColor');
@@ -1532,8 +1601,8 @@ class SoundFX {
             osc.start(startTime); osc.stop(startTime + duration);
         } catch (e) {}
     }
-    select()  { this.tone(420, 'sine', 0.04, 0.05); }
-    move()    { this.tone(280, 'sine', 0.09, 0.12); }
+    select()  { this.tone(420, 'sine', 0.04, 0.15); }
+    move()    { this.tone(280, 'sine', 0.09, 0.25); }
     capture() { 
         this.tone(160, 'triangle', 0.14, 0.22); 
         this.tone(110, 'sine', 0.18, 0.25, 0.02);
@@ -1544,8 +1613,8 @@ class SoundFX {
         this.tone(760, 'sine', 0.18, 0.18, 0.06); 
     }
     doubleStep() {
-        this.tone(520, 'square', 0.06, 0.08);
-        this.tone(960, 'sine', 0.12, 0.12, 0.05);
+        this.tone(520, 'square', 0.06, 0.12);
+        this.tone(960, 'sine', 0.12, 0.12, 0.15);
     }
     check() { 
         this.tone(680, 'sawtooth', 0.18, 0.18); 
@@ -2328,6 +2397,13 @@ function onSquareClick(r, c) {
 
     const p = board[r][c];
     if (selectedSq) {
+        // 修复：再次点击已选中的棋子时取消选中（标准 toggle 行为，原版会"原地重选"导致无法直观取消）
+        if (selectedSq[0] === r && selectedSq[1] === c) {
+            selectedSq = null;
+            currentLegalMoves = [];
+            render();
+            return;
+        }
         const matched = currentLegalMoves.filter(m => {
             if (m.type === 'double') return m.mid[0] === r && m.mid[1] === c;
             return m.to[0] === r && m.to[1] === c;
@@ -2401,7 +2477,34 @@ function handleStep2Click(r, c) {
     if (r === mr && c === mc) { tryStay(); return; }
 
     const m = step1State.candidates.find(x => x.type === 'double' && x.to[0] === r && x.to[1] === c);
-    if (!m) return;
+    if (!m) {
+        // 关键修复：在动能二段第一步已落子、等待第二段落点时，若点击了非法目标格，
+        // 应当先撤销二段第一步回到原始局面，再按"普通点击"语义处理：
+        //   - 若点中己方其他棋子 → 切换选中（这正是用户反馈的"无法换子"罕见 bug）
+        //   - 若点中空格/敌方非目标格 → 仅取消选中
+        // 原实现此处直接 return，导致用户被卡死、只能点"撤销"按钮。
+        const clickedFrom = step1State.from;
+        cancelStep1();
+        // cancelStep1 内部已把 selectedSq 复位为 step1State.from；这里需要进一步判断是否要换子
+        if (r === clickedFrom[0] && c === clickedFrom[1]) {
+            // 点回原起点：仅取消选中
+            selectedSq = null;
+            currentLegalMoves = [];
+            render();
+            return;
+        }
+        const p = board[r][c];
+        if (p && p.color === turn) {
+            selectedSq = [r, c];
+            currentLegalMoves = getLegalMovesForPiece(r, c, turn, board, enPassantTarget);
+            sfx.select();
+        } else {
+            selectedSq = null;
+            currentLegalMoves = [];
+        }
+        render();
+        return;
+    }
 
     board = cloneBoard(step1State.savedBoard);
     if (wouldPromote(m)) {
@@ -2640,9 +2743,12 @@ function triggerAiMove(expectedColor) {
 // ============================================================================
 class NetworkEngine {
     constructor() {
-        this.proto = 'mqtt';
-        this.client = null;
-        this.conn = null;
+        // 双路架构：MQTT 仅负责大厅信标广播（lobby beacon / scan / host_close）；
+        // PeerJS 负责房间信令（SDP/ICE 交换）+ DataConnection 管理（走 P2P）。
+        // broker 宕机时只影响大厅可见性，房间码直连不受影响（PeerJS cloud 独立）。
+        this.client = null;                  // MQTT 客户端实例（仅大厅）
+        this.peer = null;                    // PeerJS Peer 实例（信令 + DataConnection）
+        this.connections = {};               // { peerId: { conn, role, pendingSync } } 星型拓扑
         this.roomCode = null;
         this.myColor = null;
         this.isHost = false;
@@ -2650,16 +2756,26 @@ class NetworkEngine {
         this.isSpectator = false;
         this.isRemoteMove = false;
         this.publicRooms = {};
-        this.heartbeatTimer = null;
+        this.heartbeatTimer = null;       // 大厅信标广播定时器（仅房主）
+        this.roomHeartbeatTimer = null;   // DataConnection presence 心跳定时器
+        this.peerWatchTimer = null;       // 对手失联监控定时器
+        this.lastPeerSeen = 0;            // 最近一次收到对手消息的时间戳
+        this.peerMaybeOffline = false;    // 是否已发出"对手可能掉线"提示
         this.undoTimer = null;
         this.undoTimeLeft = 15;
         this.clientId = 'chimera_' + Math.random().toString(16).substring(2, 10);
         this._mqttSubscriptions = [];
         this._mqttOnConnected = null;
         this._roomJoined = false;
+        this._hostGoneTimer = null;       // 加入者检测到房主断开后，等待接管房间的定时器
+        this._isTakingOver = false;       // 是否正在执行接管流程（防止并发）
     }
 
-    isActive() { return mode === 'online' && (this.client || this.conn); }
+    isActive() {
+        return mode === 'online' && (this.client || this.peer || Object.keys(this.connections).length > 0);
+    }
+
+    // ==================== MQTT（仅大厅） ====================
 
     _mqttSubscribe(topic) {
         if (this.client && this.client.connected) this.client.subscribe(topic);
@@ -2672,11 +2788,9 @@ class NetworkEngine {
     }
 
     initMqtt(onConnected) {
-        this.cleanup();
-        this.proto = 'mqtt';
         this._mqttSubscriptions = [];
         this._mqttOnConnected = onConnected || null;
-        this._roomJoined = false;
+        this._mqttFirstConnect = true;
         const primaryBroker = 'wss://broker.emqx.io:8084/mqtt';
         const backupBroker  = 'wss://mqtt.eclipseprojects.io:443/mqtt';
 
@@ -2688,13 +2802,21 @@ class NetworkEngine {
                 if (isFallback) this.logSys(t('msgBrokerFallback'));
                 this._mqttSubscribe('chimera128/lobby/announcements');
                 this._mqttResubscribe();
-                if (this._mqttOnConnected) this._mqttOnConnected();
+                if (this._mqttFirstConnect) {
+                    this._mqttFirstConnect = false;
+                    if (this._mqttOnConnected) {
+                        const cb = this._mqttOnConnected;
+                        this._mqttOnConnected = null;
+                        cb();
+                    }
+                }
+                // MQTT 重连后，若房主信标应运行但未运行，自动恢复
+                this._ensureBeacon();
             });
 
             this.client.on('message', (topic, message) => {
                 try {
                     const data = JSON.parse(message.toString());
-                    // 关键：若为自身发出的广播/消息直接忽略，杜绝自回环
                     if (data._senderId && data._senderId === this.clientId) return;
                     this.handleMessage(topic, data);
                 } catch (e) {}
@@ -2705,12 +2827,11 @@ class NetworkEngine {
             });
 
             this.client.on('offline', () => {
-                if (mode === 'online' && this.proto === 'mqtt') {
+                if (mode === 'online') {
                     this.logSys(t('msgConnLost'));
                 }
             });
 
-            // 首次连接：若 3 秒内未能成功连接，则尝试备用 broker（仅一次）
             if (!isFallback) {
                 const fallbackTimeout = setTimeout(() => {
                     if (this.client && this.client.connected) return;
@@ -2723,75 +2844,334 @@ class NetworkEngine {
         tryConnect(primaryBroker, false);
     }
 
-    initWebRTC(customId, onReady) {
-        this.cleanup();
-        this.proto = 'webrtc';
-        this.client = customId ? new Peer('chmr128-' + customId) : new Peer();
+    // ==================== PeerJS（信令 + DataConnection） ====================
 
-        this.client.on('open', id => { if (onReady) onReady(id); });
-        this.client.on('connection', conn => {
-            this.conn = conn;
-            this.setupWebRTCConn();
+    initPeerJS(peerId, onReady) {
+        if (this.peer) { try { this.peer.destroy(); } catch(e){} this.peer = null; }
+        // 房主使用可预测的 PeerID（chmr128-<roomCode>），加入者使用随机 ID
+        this.peer = peerId ? new Peer(peerId) : new Peer();
+
+        this.peer.on('open', (id) => {
+            if (onReady) onReady(id);
         });
-    }
 
-    setupWebRTCConn() {
-        this.conn.on('open', () => {
-            this.logSys(t('msgConnected'));
-            closeAllModals();
-            if (this._isResuming) {
-                this._isResuming = false;
-                this.send({ type: 'sync', board, turn, enPassantTarget, history: gameStateHistory, hostColor: this.myColor });
+        // 房主监听加入者的连接请求
+        this.peer.on('connection', (conn) => {
+            this._setupHostConnection(conn);
+        });
+
+        this.peer.on('error', (err) => {
+            if (err.type === 'peer-unavailable') {
+                // 重连期间不提示（由 _attemptHostConnection 自行重试）
+                if (!this._isReconnecting) {
+                    this.logSys(t('msgPeerUnavailable') || 'Target peer not found');
+                }
+            } else if (err.type === 'unavailable-id') {
+                // 房间的 PeerJS ID 已被占用（对方已接管房间），自动以玩家身份重新加入
+                this.logSys(t('msgRoomTakenOver'));
+                // 销毁当前无法使用的 peer，然后以加入者身份重新连接
+                if (this.peer) {
+                    try { this.peer.destroy(); } catch(e) {}
+                    this.peer = null;
+                }
+                // 以玩家身份加入房间（保留 roomCode 和颜色偏好）
+                if (this.roomCode) {
+                    const wasSpectator = this.isSpectator;
+                    this.isHost = false;
+                    this.isSpectator = wasSpectator;
+                    document.getElementById('hostInfoBox').style.display = 'none';
+                    // 用随机 ID 连接到已接管房间的房主
+                    this.initPeerJS(null, () => {
+                        const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true });
+                        this._setupJoinerConnection(conn);
+                        this._startRoomHeartbeat();
+                        saveRoomSession();
+                    });
+                }
             } else {
-                resetGame(false);
+                this.logSys('PeerJS: ' + err.type);
             }
-            updateStatusDisplay();
         });
-        this.conn.on('data', data => this.handleData(data));
-        this.conn.on('close', () => {
-            this.logSys(t('msgOpponentDisconnected'));
-            updateStatusDisplay();
+
+        this.peer.on('disconnected', () => {
+            // 与 PeerJS cloud 断开（网络抖动），尝试自动重连
+            if (this.peer && !this.peer.destroyed) {
+                try { this.peer.reconnect(); } catch(e) {}
+            }
         });
     }
+
+    // 房主侧：处理加入者的 DataConnection
+    _setupHostConnection(conn) {
+        // 防止重复连接：若该 peer 已有连接，先关旧连接
+        if (this.connections[conn.peer]) {
+            try { this.connections[conn.peer].conn.close(); } catch(e) {}
+        }
+        // 角色暂未确定（等待 join 消息声明），pendingSync 标记需要推送局面
+        this.connections[conn.peer] = { conn, role: null, pendingSync: true };
+
+        conn.on('open', () => {
+            // 连接已建立，等待对方发送 join 消息声明角色
+        });
+
+        conn.on('data', (data) => {
+            // 首条 join 消息确定角色
+            const entry = this.connections[conn.peer];
+            if (data && data.type === 'join' && entry && !entry.role) {
+                entry.role = data.isSpectator ? 'spectator' : 'player';
+            }
+            this.handleData(data, conn.peer);
+        });
+
+        conn.on('close', () => {
+            this._handleConnectionClose(conn.peer);
+        });
+
+        conn.on('error', () => {
+            // 静默；onclose 会随后触发
+        });
+    }
+
+    // 加入者侧：连接到房主
+    _setupJoinerConnection(conn) {
+        // 从加入者视角，房主始终为 'player' 角色
+        this.connections[conn.peer] = { conn, role: 'player', pendingSync: false };
+
+        conn.on('open', () => {
+            // 发送 join 消息声明自己的角色（玩家/观战者）
+            conn.send({ type: 'join', isSpectator: this.isSpectator, _senderId: this.clientId });
+            // 注意：不在此处 logSys(msgConnected)，收到 sync 后再统一提示（避免重复）
+            closeAllModals();
+            // 初始化对手追踪时间戳
+            this.lastPeerSeen = Date.now();
+            this.peerMaybeOffline = false;
+            // 连接已打开，尝试启动掉线监控（若 _startRoomHeartbeat 已启动了 roomHeartbeatTimer）
+            this._tryStartPeerWatch();
+            updateStatusDisplay();
+        });
+
+        conn.on('data', (data) => {
+            this.handleData(data, conn.peer);
+        });
+
+        conn.on('close', () => {
+            // 房主断开 → 走接管流程（不直接销毁房间）
+            const entry = this.connections[conn.peer];
+            if (entry) delete this.connections[conn.peer];
+            this._onHostGone();
+        });
+
+        conn.on('error', () => {
+            // 静默；onclose 会随后触发
+        });
+    }
+
+    // 某条 DataConnection 关闭：按角色分别处理
+    _handleConnectionClose(peerId) {
+        const entry = this.connections[peerId];
+        if (!entry) return;
+        const role = entry.role;
+        delete this.connections[peerId];
+
+        if (role === 'player') {
+            if (this.isHost) {
+                // 房主侧：玩家掉线但不销毁房间，等待对方重连或新玩家加入
+                this._stopRoomHeartbeat();
+                this.lastPeerSeen = 0;
+                this.peerMaybeOffline = false;
+                this._roomJoined = false;
+                document.getElementById('hostWaitText').textContent = t('waitingPlayer');
+                updateStatusDisplay();
+                saveRoomSession();
+            } else {
+                // 加入者侧：房主断开 → 走接管流程
+                this._onHostGone();
+            }
+        } else {
+            // 观战者掉线：仅更新 UI，不影响对局
+            updateStatusDisplay();
+        }
+    }
+
+    // ==================== 房主断开 → 加入者接管房间 ====================
+
+    _cancelHostGoneTimer() {
+        if (this._hostGoneTimer) {
+            clearTimeout(this._hostGoneTimer);
+            this._hostGoneTimer = null;
+        }
+        this._reconnectAttempts = 0;
+        this._isReconnecting = false;
+    }
+
+    _onHostGone() {
+        // 防重入：peer_left 消息和 conn.on('close') 可能先后触发
+        if (!this.roomCode || this.isHost || this._isTakingOver) return;
+        // 如果已有新的 hostGoneTimer 在跑，不重复启动
+        if (this._hostGoneTimer) return;
+
+        this._stopRoomHeartbeat();
+        this.lastPeerSeen = 0;
+        this.peerMaybeOffline = false;
+        this.logSys(t('msgHostGoneWaiting'));
+        updateStatusDisplay();
+
+        // 先尝试立即重连一次（若房主只是短暂闪断，PeerJS ID 可能仍可用）
+        this._tryReconnectHost();
+
+        // 等待 10 秒后接管房间（给原房主重连的时间）
+        this._hostGoneTimer = setTimeout(() => {
+            this._hostGoneTimer = null;
+            this._reconnectAttempts = 0;
+            // 若期间已被清理（用户主动断开等），不执行接管
+            if (!this.roomCode || this.isHost) return;
+            // 若已成功重连，不执行接管
+            if (Object.keys(this.connections).length > 0) return;
+            this._promoteToHost();
+        }, 10000);
+    }
+
+    _tryReconnectHost() {
+        // 在接管等待期间，每 3 秒尝试一次重连（最多 3 次）
+        if (!this.roomCode || this.isHost || this._isTakingOver) return;
+        if (!this._reconnectAttempts) this._reconnectAttempts = 0;
+        if (this._reconnectAttempts >= 3) return;
+        if (Object.keys(this.connections).length > 0) return; // 已重连成功
+
+        this._reconnectAttempts++;
+        this._isReconnecting = true;
+        // 若旧的 PeerJS peer 已不可用，需要重建
+        if (!this.peer || this.peer.destroyed) {
+            this.initPeerJS(null, () => {
+                this._attemptHostConnection();
+            });
+        } else {
+            this._attemptHostConnection();
+        }
+    }
+
+    _attemptHostConnection() {
+        if (!this.peer || this.isHost || !this.roomCode) return;
+        if (Object.keys(this.connections).length > 0) return;
+
+        try {
+            const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true });
+            this._setupJoinerConnection(conn);
+            // 重连成功后，取消接管定时器
+            conn.on('open', () => {
+                if (this._hostGoneTimer) {
+                    clearTimeout(this._hostGoneTimer);
+                    this._hostGoneTimer = null;
+                    this._reconnectAttempts = 0;
+                    this.logSys(t('msgPeerReconnected'));
+                    this._startRoomHeartbeat();
+                    updateStatusDisplay();
+                    saveRoomSession();
+                }
+            });
+            // 若连接失败，3 秒后再次尝试
+            conn.on('error', () => {
+                setTimeout(() => this._tryReconnectHost(), 3000);
+            });
+        } catch(e) {
+            setTimeout(() => this._tryReconnectHost(), 3000);
+        }
+    }
+
+    _promoteToHost() {
+        if (this._isTakingOver || !this.roomCode) return;
+        this._isTakingOver = true;
+
+        const roomCode = this.roomCode;
+
+        // 先关闭旧的 PeerJS Peer（随机 ID）
+        if (this.peer) {
+            try { this.peer.destroy(); } catch(e) {}
+            this.peer = null;
+        }
+        this.connections = {};
+
+        // 升级为房主
+        this.isHost = true;
+        this.isSpectator = false;
+        this._isTakingOver = false;
+
+        // 更新 UI：显示房间码
+        document.getElementById('hostRoomCodeVal').textContent = roomCode;
+        document.getElementById('hostInfoBox').style.display = 'block';
+        document.getElementById('hostWaitText').textContent = t('waitingPlayer');
+
+        this.logSys(t('msgTookOverHost'));
+
+        // 如果是公开房间，确保 MQTT 信标广播在运行
+        this._ensureBeacon();
+
+        // 以可预测的 PeerID 重新注册为房主
+        // 注意：不在此处启动 _startRoomHeartbeat，此时无玩家连接，
+        // 等玩家加入后通过 join 消息处理中的 _startRoomHeartbeat 启动
+        this.initPeerJS('chmr128-' + roomCode, () => {
+            saveRoomSession();
+            updateStatusDisplay();
+        });
+
+        // 若 PeerJS 注册失败（unavailable-id），error 回调会处理
+        // 但需要额外监听：若原房主仍在，10秒内无法接管则放弃
+        // （由 initPeerJS 内部的 error 事件处理 'unavailable-id'）
+    }
+
+    // ==================== 消息处理 ====================
 
     handleMessage(topic, data) {
+        // MQTT 现在只处理大厅公告，房间信令/数据走 PeerJS DataConnection
         if (topic === 'chimera128/lobby/announcements') {
             if (data.type === 'beacon' && data.room) {
-                // 不将自己创建的房间记录到扫描缓存中
                 if (data.hostClientId === this.clientId || data.room === this.roomCode) return;
                 this.publicRooms[data.room] = { ...data, lastSeen: Date.now() };
                 renderLobbyRooms();
             } else if (data.type === 'host_close' && data.room) {
-                // 房主主动关闭/卸载页面：立即从大厅列表中移除，避免幽灵房间
                 if (this.publicRooms[data.room]) {
                     delete this.publicRooms[data.room];
                     renderLobbyRooms();
                 }
             }
-            return;
-        }
-        if (topic === 'chimera128/room/' + this.roomCode) {
-            this.handleData(data);
         }
     }
 
-    handleData(data) {
+    handleData(data, fromPeerId) {
+        if (!data || !data.type) return;
+
+        // 更新对手（player 角色）最近在线时间戳
+        if (fromPeerId && this.connections[fromPeerId]) {
+            const entry = this.connections[fromPeerId];
+            if (entry.role === 'player') {
+                const wasOffline = this.peerMaybeOffline;
+                this.lastPeerSeen = Date.now();
+                this.peerMaybeOffline = false;
+                if (wasOffline) this.logSys(t('msgPeerReconnected'));
+            }
+        }
+
         if (data.type === 'join') {
             if (this.isHost) {
-                const sync = {
-                    type: 'sync',
-                    board, turn, enPassantTarget,
-                    history: gameStateHistory,
-                    hostColor: this.myColor,
-                    _senderId: this.clientId
-                };
-                this.send(sync);
+                // 角色已在 _setupHostConnection 的 data handler 中设置
+                const entry = this.connections[fromPeerId];
+                if (entry && entry.pendingSync) {
+                    // 通过该 peer 专属 DataConnection 推送当前局面
+                    this._sendToPeer(fromPeerId, {
+                        type: 'sync',
+                        board, turn, enPassantTarget,
+                        history: gameStateHistory,
+                        hostColor: this.myColor
+                    });
+                    entry.pendingSync = false;
+                }
                 this.logSys(data.isSpectator ? t('msgNewSpectator') : t('msgGameStart'));
-                // 对手加入（非观战）时关闭大厅弹窗，房主无需手动操作
                 if (!data.isSpectator) {
                     this._roomJoined = true;
+                    this.lastPeerSeen = Date.now();
+                    this.peerMaybeOffline = false;
+                    this._startRoomHeartbeat();
                     closeAllModals();
-                    // 房主已不再"等待对手"，隐藏房间码条避免误导
                     document.getElementById('hostInfoBox').style.display = 'none';
                 }
                 updateStatusDisplay();
@@ -2802,7 +3182,6 @@ class NetworkEngine {
             enPassantTarget = data.enPassantTarget;
             gameStateHistory = data.history || [];
             if (!this.isHost && !this.isSpectator) {
-                // 对方为房主时，对手自动执相反颜色
                 this.myColor = data.hostColor === 'w' ? 'b' : 'w';
             }
             rebuildLog();
@@ -2815,11 +3194,16 @@ class NetworkEngine {
             this.isRemoteMove = true;
             commitMove(data.move, finishTurn);
             this.isRemoteMove = false;
+            // 房主转发招法给所有观战者
+            this._forwardToOtherPeers(data, fromPeerId);
         } else if (data.type === 'chat') {
             if (data.isSpectator && document.getElementById('chkMuteSpec').checked) return;
             appendChatMessage(data.sender, data.text, data.isSpectator ? 'spec' : 'player');
+            // 房主转发聊天给所有其他 peer（玩家↔观战者互通）
+            this._forwardToOtherPeers(data, fromPeerId);
         } else if (data.type === 'undo_req') {
             showUndoPrompt();
+            this._forwardToOtherPeers(data, fromPeerId);
         } else if (data.type === 'undo_resp') {
             if (data.accept) {
                 this.logSys(t('undoAccepted'));
@@ -2827,15 +3211,152 @@ class NetworkEngine {
             } else {
                 this.logSys(t('undoRejected'));
             }
+            this._forwardToOtherPeers(data, fromPeerId);
+        } else if (data.type === 'presence') {
+            // 心跳保活：仅刷新 lastSeen，无业务逻辑
+        } else if (data.type === 'peer_left') {
+            const entry = this.connections[fromPeerId];
+            if (entry && entry.role === 'spectator' && this.isHost) {
+                // 观战者主动离开：仅清理该连接，不影响对局
+                this._handleConnectionClose(fromPeerId);
+            } else if (this.isHost) {
+                // 房主侧：玩家主动离开，仅清理连接，不销毁房间
+                this._handleConnectionClose(fromPeerId);
+                this.logSys(t('msgPlayerLeftWaiting'));
+            } else {
+                // 加入者侧：房主主动离开，走接管流程
+                const e2 = this.connections[fromPeerId];
+                if (e2) delete this.connections[fromPeerId];
+                this._onHostGone();
+            }
+        } else if (data.type === 'rejoin') {
+            // 兼容旧客户端的 rejoin 消息：房主收到后推送 sync（DataChannel 已通的情况下）
+            if (this.isHost) {
+                this._sendToPeer(fromPeerId, {
+                    type: 'sync',
+                    board, turn, enPassantTarget,
+                    history: gameStateHistory,
+                    hostColor: this.myColor
+                });
+            }
         }
     }
 
+    // ==================== 心跳与掉线检测 ====================
+
+    _startRoomHeartbeat() {
+        this._stopRoomHeartbeat();
+        if (!this.roomCode) return;
+        if (!this.lastPeerSeen) this.lastPeerSeen = Date.now();
+        // presence 心跳：无连接时 send() 静默，不产生副作用
+        this.roomHeartbeatTimer = setInterval(() => {
+            this.send({ type: 'presence' });
+        }, 5000);
+        // 掉线监控：仅在有玩家连接时才启动（避免无人加入时误报）
+        this._tryStartPeerWatch();
+    }
+
+    _tryStartPeerWatch() {
+        if (this.peerWatchTimer) return;
+        if (!this.lastPeerSeen) return;
+        // 只在存在活跃的玩家 DataConnection 时才监控
+        let hasPlayer = false;
+        for (const pid in this.connections) {
+            if (this.connections[pid].role === 'player' &&
+                this.connections[pid].conn && this.connections[pid].conn.open) {
+                hasPlayer = true;
+                break;
+            }
+        }
+        if (!hasPlayer) return;
+        this.peerWatchTimer = setInterval(() => {
+            if (!this.lastPeerSeen) return;
+            const elapsed = Date.now() - this.lastPeerSeen;
+            if (elapsed > 15000 && !this.peerMaybeOffline) {
+                this.peerMaybeOffline = true;
+                this.logSys(t('msgPeerMaybeOffline'));
+                updateStatusDisplay();
+            }
+        }, 3000);
+    }
+
+    _stopRoomHeartbeat() {
+        if (this.roomHeartbeatTimer) { clearInterval(this.roomHeartbeatTimer); this.roomHeartbeatTimer = null; }
+        if (this.peerWatchTimer) { clearInterval(this.peerWatchTimer); this.peerWatchTimer = null; }
+    }
+
+    // ==================== 连接清理 ====================
+
+    _handlePeerLeft() {
+        // 防重入：peer_left 消息和 conn.on('close') 可能先后触发，避免重复清理 + 重复日志
+        if (!this.roomCode && !this.peer && !this.client) return;
+        this._cancelHostGoneTimer();
+        this._isTakingOver = false;
+        this.logSys(t('msgPeerLeft'));
+        this._stopRoomHeartbeat();
+        this.lastPeerSeen = 0;
+        this.peerMaybeOffline = false;
+        // 关闭所有 PeerJS DataConnection
+        for (const pid in this.connections) {
+            try { this.connections[pid].conn.close(); } catch(e) {}
+        }
+        this.connections = {};
+        // 销毁 PeerJS Peer
+        if (this.peer) {
+            try { this.peer.destroy(); } catch(e) {}
+            this.peer = null;
+        }
+        // 关闭 MQTT
+        if (this.client) {
+            try { this.client.end(true); } catch(e) {}
+            this.client = null;
+        }
+        this.roomCode = null;
+        this.myColor = null;
+        this.isHost = false;
+        this.isSpectator = false;
+        this._roomJoined = false;
+        this._mqttSubscriptions = [];
+        document.getElementById('hostInfoBox').style.display = 'none';
+        hideUndoPrompt();
+        clearRoomSession();
+        setMode('pvp');
+        updateStatusDisplay();
+    }
+
+    // ==================== 发送 ====================
+
     send(data) {
         data._senderId = this.clientId;
-        if (this.proto === 'mqtt' && this.client && this.roomCode) {
-            this.client.publish('chimera128/room/' + this.roomCode, JSON.stringify(data));
-        } else if (this.proto === 'webrtc' && this.conn && this.conn.open) {
-            this.conn.send(data);
+        let sent = false;
+        for (const pid in this.connections) {
+            const entry = this.connections[pid];
+            if (entry.conn && entry.conn.open) {
+                try { entry.conn.send(data); sent = true; } catch(e) {}
+            }
+        }
+        // 无 MQTT fallback：房间内所有通信走 PeerJS DataConnection（P2P）
+        // 若无连接（信令阶段），控制消息（join）由 _setupJoinerConnection 在 open 回调中发送
+    }
+
+    _sendToPeer(peerId, data) {
+        const entry = this.connections[peerId];
+        if (entry && entry.conn && entry.conn.open) {
+            try {
+                entry.conn.send(Object.assign({ _senderId: this.clientId }, data));
+            } catch(e) {}
+        }
+    }
+
+    // 房主转发：把来自某 peer 的消息转发给除发送者外的所有其他 peer
+    _forwardToOtherPeers(data, excludePeerId) {
+        if (!this.isHost) return;
+        for (const pid in this.connections) {
+            if (pid === excludePeerId) continue;
+            const entry = this.connections[pid];
+            if (entry.conn && entry.conn.open) {
+                try { entry.conn.send(data); } catch(e) {}
+            }
         }
     }
 
@@ -2846,73 +3367,83 @@ class NetworkEngine {
         appendChatMessage(sender, text, this.isSpectator ? 'spec' : 'player');
     }
 
+    // ==================== 房主 / 加入者入口 ====================
+
+    _ensureBeacon() {
+        if (!this.isHost || !this.isPublic || !this.client || !this.client.connected) return;
+        if (this.heartbeatTimer) return;
+        this.heartbeatTimer = setInterval(() => {
+            if (this.client && this.client.connected) {
+                this.client.publish('chimera128/lobby/announcements', JSON.stringify({
+                    type: 'beacon',
+                    room: this.roomCode,
+                    hostColor: this.myColor,
+                    hostClientId: this.clientId,
+                    status: this._roomJoined ? 'playing' : 'waiting',
+                    _senderId: this.clientId
+                }));
+            }
+        }, 4000);
+    }
+
     startHost(color, isPublic) {
         this.isHost = true;
         this.myColor = color;
         this.isSpectator = false;
         this.isPublic = isPublic;
         this.roomCode = Math.random().toString(36).substring(2, 10).toUpperCase();
+        this.lastPeerSeen = 0;
+        this.peerMaybeOffline = false;
 
         document.getElementById('hostRoomCodeVal').textContent = this.roomCode;
         document.getElementById('hostInfoBox').style.display = 'block';
         clearChat();
 
-        if (this.proto === 'mqtt') {
-            this.initMqtt(() => {
-                this._mqttSubscribe('chimera128/room/' + this.roomCode);
-                if (this.isPublic) {
-                    this.heartbeatTimer = setInterval(() => {
-                        this.client.publish('chimera128/lobby/announcements', JSON.stringify({
-                            type: 'beacon',
-                            room: this.roomCode,
-                            hostColor: this.myColor,
-                            hostClientId: this.clientId,
-                            status: this._roomJoined ? 'playing' : 'waiting',
-                            _senderId: this.clientId
-                        }));
-                    }, 4000);
-                }
-                this.logSys(`${t('createRoom')}: ${this.roomCode}`);
-                saveRoomSession();
-                updateStatusDisplay();
-            });
-        } else {
-            this.initWebRTC(this.roomCode, () => {
-                this.logSys(`WebRTC: ${this.roomCode}`);
-                saveRoomSession();
-                updateStatusDisplay();
-            });
-        }
+        // 1. MQTT：仅用于大厅信标广播（公开房间可见性）
+        this.initMqtt(() => {
+            if (this.isPublic) this._ensureBeacon();
+            this.logSys(`${t('createRoom')}: ${this.roomCode}`);
+            saveRoomSession();
+            updateStatusDisplay();
+        });
+
+        // 2. PeerJS：信令 + DataConnection 管理（可预测的 PeerID 让加入者能找到房主）
+        // 注意：不在此处启动 _startRoomHeartbeat，此时无人加入，
+        // 掉线监控（peerWatchTimer）等玩家连接后在 join 消息处理中启动
+        this.initPeerJS('chmr128-' + this.roomCode, () => {
+            saveRoomSession();
+            updateStatusDisplay();
+        });
     }
 
     join(code, asSpectator = false) {
         this.isHost = false;
         this.roomCode = code.toUpperCase();
         this.isSpectator = asSpectator;
+        this.lastPeerSeen = 0;
+        this.peerMaybeOffline = false;
         clearChat();
         document.getElementById('hostInfoBox').style.display = 'none';
 
-        if (this.proto === 'mqtt') {
-            this.initMqtt(() => {
-                this._mqttSubscribe('chimera128/room/' + this.roomCode);
-                this.send({ type: 'join', isSpectator: this.isSpectator });
-                this.logSys(`Joining: ${this.roomCode}...`);
-                saveRoomSession();
-                updateStatusDisplay();
-            });
-        } else {
-            this.initWebRTC(null, () => {
-                this.conn = this.client.connect('chmr128-' + this.roomCode, { reliable: true });
-                this.myColor = 'b';
-                this.setupWebRTCConn();
-                saveRoomSession();
-            });
-        }
+        // 1. MQTT：仅用于大厅（若用户稍后打开大厅弹窗，已有连接）
+        this.initMqtt(() => {
+            this.logSys(`Joining: ${this.roomCode}...`);
+            saveRoomSession();
+            updateStatusDisplay();
+        });
+
+        // 2. PeerJS：随机 ID，连接到房主的 PeerID（chmr128-<roomCode>）
+        this.initPeerJS(null, () => {
+            const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true });
+            this._setupJoinerConnection(conn);
+            this._startRoomHeartbeat();
+            saveRoomSession();
+        });
     }
 
     announceHostClose() {
-        // 主动通知大厅：本房主已下线，请立即清除该房间条目，避免幽灵房间残留
-        if (this.proto === 'mqtt' && this.client && this.isHost && this.roomCode) {
+        // 通知大厅：本房主已下线，清除该房间条目
+        if (this.client && this.isHost && this.roomCode) {
             try {
                 this.client.publish('chimera128/lobby/announcements', JSON.stringify({
                     type: 'host_close',
@@ -2939,14 +3470,18 @@ class NetworkEngine {
     logSys(msg) { appendChatMessage(t('senderSystem'), msg, 'sys'); }
 
     disconnect() {
-        // 主动断开：销毁当前房间(广播 host_close)、清除会话状态与聊天
+        // 主动断开前，先广播 peer_left，让对手立即收到通知并清理 UI
+        this.send({ type: 'peer_left' });
         this.announceHostClose();
         this.cleanup();
         this.roomCode = null;
         this.myColor = null;
         this.isHost = false;
         this.isSpectator = false;
+        this.lastPeerSeen = 0;
+        this.peerMaybeOffline = false;
         document.getElementById('hostInfoBox').style.display = 'none';
+        hideUndoPrompt();
         clearChat();
         clearRoomSession();
         this.logSys(t('msgDisconnected'));
@@ -2956,15 +3491,28 @@ class NetworkEngine {
 
     cleanup() {
         clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+        this._cancelHostGoneTimer();
+        this._isTakingOver = false;
+        this._stopRoomHeartbeat();
         this._roomJoined = false;
         this._mqttSubscriptions = [];
         this._isResuming = false;
+        // 关闭所有 PeerJS DataConnection
+        for (const pid in this.connections) {
+            try { this.connections[pid].conn.close(); } catch(e) {}
+        }
+        this.connections = {};
+        // 销毁 PeerJS Peer
+        if (this.peer) {
+            try { this.peer.destroy(); } catch(e) {}
+            this.peer = null;
+        }
+        // 关闭 MQTT 客户端
         if (this.client) {
-            if (this.proto === 'mqtt') { try { this.client.end(); } catch(e){} }
-            else { try { this.client.destroy(); } catch(e){} }
+            try { this.client.end(); } catch(e) {}
         }
         this.client = null;
-        this.conn = null;
     }
 }
 const netEngine = new NetworkEngine();
@@ -2992,7 +3540,7 @@ function saveRoomSession() {
             isSpectator: netEngine.isSpectator,
             myColor: netEngine.myColor,
             isPublic: netEngine.isPublic,
-            proto: netEngine.proto,
+            proto: 'hybrid',  // 双路架构：MQTT 大厅 + PeerJS 信令；保留字段以向后兼容旧会话
             savedAt: Date.now(),
             // 仅房主保存局面快照，房主重连后可立即恢复；非房主重连后会向房主请求 sync
             board: netEngine.isHost ? board : null,
@@ -3052,10 +3600,7 @@ function resumePreviousSession() {
         updateResumeSessionVisibility();
         return;
     }
-    // 恢复通讯引擎选择并切到在线模式
-    const protoRadio = document.querySelector(`input[name="netProto"][value="${session.proto || 'mqtt'}"]`);
-    if (protoRadio) protoRadio.checked = true;
-    netEngine.proto = session.proto || 'mqtt';
+    // 双路架构：MQTT 仅大厅信标，PeerJS 负责房间信令 + DataConnection
 
     if (session.isHost) {
         // 房主重连：恢复本地局面快照并以房主身份重新接管房间
@@ -3084,19 +3629,20 @@ function resumePreviousSession() {
         document.getElementById('hostInfoBox').style.display = 'block';
         clearChat();
 
-        if (netEngine.proto === 'mqtt') {
+        // 1. MQTT：大厅信标（公开房间可见性）
         netEngine.initMqtt(() => {
-            netEngine._mqttSubscribe('chimera128/room/' + netEngine.roomCode);
             if (netEngine.isPublic) {
                 netEngine.heartbeatTimer = setInterval(() => {
-                    netEngine.client.publish('chimera128/lobby/announcements', JSON.stringify({
-                        type: 'beacon',
-                        room: netEngine.roomCode,
-                        hostColor: netEngine.myColor,
-                        hostClientId: netEngine.clientId,
-                        status: netEngine._roomJoined ? 'playing' : 'waiting',
-                        _senderId: netEngine.clientId
-                    }));
+                    if (netEngine.client && netEngine.client.connected) {
+                        netEngine.client.publish('chimera128/lobby/announcements', JSON.stringify({
+                            type: 'beacon',
+                            room: netEngine.roomCode,
+                            hostColor: netEngine.myColor,
+                            hostClientId: netEngine.clientId,
+                            status: netEngine._roomJoined ? 'playing' : 'waiting',
+                            _senderId: netEngine.clientId
+                        }));
+                    }
                 }, 4000);
             }
             netEngine.logSys(t('msgReconnected'));
@@ -3104,18 +3650,16 @@ function resumePreviousSession() {
             checkEndConditions(false);
             updateStatusDisplay();
             saveRoomSession();
-            netEngine.send({ type: 'sync', board, turn, enPassantTarget, history: gameStateHistory, hostColor: netEngine.myColor });
         });
-        } else {
-        netEngine._isResuming = true;
-        netEngine.initWebRTC(session.roomCode, () => {
-            netEngine.logSys(t('msgReconnected'));
-            render();
-            checkEndConditions(false);
-            updateStatusDisplay();
+
+        // 2. PeerJS：信令 + DataConnection（房主使用可预测 ID，旧的加入者重连时能找到）
+        // 不启动 _startRoomHeartbeat：等待对手重连后由 join 消息处理中启动
+        netEngine.initPeerJS('chmr128-' + netEngine.roomCode, () => {
             saveRoomSession();
+            updateStatusDisplay();
         });
-        }
+        // 房主重连后：若有对手/观战者仍在，他们会重新连接并发送 join；
+        // 房主收到 join 后通过 pendingSync 机制自动推送当前局面
     } else {
         // 非房主重连：以访客/观战身份重新加入，等待房主推送 sync
         setMode('online');
@@ -3264,7 +3808,7 @@ Chimera Chess is played on a **12×8** extended board. Each side starts with 20 
 >  P < N = B < R < Q < K 
 - **All rules not explicitly specified follow standard international chess.**
 
-[tab:Fusion & Upgrade]
+[tab:Fusion & Replacement]
 # Friendly Fusion & Absorption Rules
 A piece can merge into a Chimera by moving onto a friendly piece's square:
 - **Simple Pieces**: May capture and fuse with friendly single-component pieces of strictly lower value.
@@ -3298,17 +3842,17 @@ Les Échecs Chimère se jouent sur un échiquier étendu de **12×8**. Chaque ca
 >  P < N = B < R < Q < K 
 - **Toutes les règles non mentionnées sont strictement identiques aux échecs classiques.**
 
-[tab:Fusion & Évolution]
+[tab:Fusion & Remplacement]
 # Règles de Fusion et d'Absorption Alliée
 Une pièce peut fusionner en se déplaçant sur la case d'une pièce alliée :
 - **Pièces simples** : Peuvent capturer et fusionner avec une pièce simple alliée de valeur strictement inférieure.
-- **Chimères** : Ne peuvent absorber qu'une pièce simple alliée de valeur **strictement supérieure à leur composant le plus faible**, en remplaçant ce dernier (ex. QP + N = QN). Ce mécanisme ou la promotion permet de forger des combinaisons spéciales (QQ, BB, NN, NB).
+- **Chimères** : Ne peuvent absorber qu'une pièce simple alliée de valeur **strictement supérieure à leur composant le plus faible**, en remplaçant ce dernier (ex. QP + N = QN). Ce mécanisme ou la promotion permet de forger des combinaisons autrement impossibles à fusionner directement (QQ, BB, NN, NB).
 - La Chimère ne conserve que les deux composants de plus **haute valeur** du groupe.
 - La fusion entre deux Chimères est interdite.
 [demo rows=4 cols=5 pieces="3,1,w,Q;3,2,w,N;0,3,b,P" anim="3,1>3,2|0,3>1,3|3,2>1,3" label="Q et N fusionnent en QN, capturant selon le Cavalier"]
 
 [tab:Action Double]
-# Action Double Cinétique
+# Action Double à Deux Composants
 Lorsque les deux composants d'une Chimère peuvent légalement atteindre la même case (marquée d'un double anneau bleu-vert sur l'échiquier), elle obtient une Action Double :
 - Premier coup vers la case relais, suivi d'un **second coup immédiat**.
 - Permet « Déplacement+Déplacement », « Déplacement+Capture », « Capture+Déplacement » ; **interdiction de capturer deux pièces ennemies consécutivement**.
@@ -3336,13 +3880,13 @@ Lorsque les deux composants d'une Chimère peuvent légalement atteindre la mêm
 # Правила Слияния и Поглощения Союзников
 Фигура может сливаться в Химеру, наступая на клетку союзной фигуры:
 - **Простые фигуры**: могут поглощать союзные простые фигуры строго меньшей ценности.
-- **Химеры**: могут поглощать только союзные простые фигуры ценностью **строго выше наименьшего компонента Химеры**, заменяя этот компонент (например, QP + N = QN). Это позволяет создавать нестандартные сочетания: QQ, BB, NN и NB.
+- **Химеры**: могут поглощать только союзные простые фигуры ценностью **строго выше наименьшего компонента Химеры**, заменяя этот компонент (например, QP + N = QN). Благодаря этой замене или превращению пешки можно создавать иначе невозможные для прямого слияния сочетания: QQ, BB, NN и NB.
 - Химера сохраняет только два самых **ценных** компонента.
 - Слияние между двумя Химерами запрещено.
 [demo rows=4 cols=5 pieces="3,1,w,Q;3,2,w,N;0,3,b,P" anim="3,1>3,2|0,3>1,3|3,2>1,3" label="Q и N сливаются в QN, взятие по схеме Коня"]
 
 [tab:Двойной ход]
-# Кинетический Двойной Ход
+# Двухкомпонентный Двойной Ход
 Когда оба независимых компонента Химеры могут легально достичь одного и того же поля (отмечено сине-зелёными двойными кольцами), фигура получает Двойной Ход:
 - Шаг 1 на промежуточное поле, за которым следует **немедленный второй шаг**.
 - Разрешено: «ход+ход», «ход+взятие», «взятие+ход»; **запрещено брать две вражеские фигуры подряд**.
@@ -3398,7 +3942,7 @@ function renderRuleTabContent(rawText, container) {
         } else if (line.startsWith('> ')) {
             flushList();
             const block = document.createElement('div');
-            block.style.cssText = 'padding:6px 10px;background:rgba(0,0,0,0.04);border-left:3px solid var(--accent);margin:6px 0;font-size:0.82rem;';
+            block.style.cssText = 'padding:6px 10px;background:var(--subtle-bg);border-left:3px solid var(--accent);margin:6px 0;font-size:0.82rem;';
             block.textContent = line.substring(2);
             container.appendChild(block);
         } else if (line.startsWith('- ')) {
@@ -3726,14 +4270,18 @@ function setMode(m) {
     document.getElementById('chatContainer').style.display = (m === 'online') ? 'flex' : 'none';
 
     if (wasOnline && m !== 'online') {
-        // 离开在线模式时彻底清理：发布 host_close、断开 MQTT/WebRTC、隐藏房间码条、清空聊天与会话状态
+        // 离开在线模式时彻底清理：先告知房间内对手"我走了"，再发布 host_close、断开连接、隐藏房间码条、清空聊天与会话状态
+        netEngine.send({ type: 'peer_left' });
         netEngine.announceHostClose();
         netEngine.cleanup();
         netEngine.roomCode = null;
         netEngine.myColor = null;
         netEngine.isHost = false;
         netEngine.isSpectator = false;
+        netEngine.lastPeerSeen = 0;
+        netEngine.peerMaybeOffline = false;
         document.getElementById('hostInfoBox').style.display = 'none';
+        hideUndoPrompt();
         clearChat();
         clearRoomSession();
     }
@@ -3822,7 +4370,6 @@ document.getElementById('btnOpenLobby').addEventListener('click', () => {
     if (!netEngine.client) {
         netEngine.initMqtt(() => renderLobbyRooms());
     }
-    updateLobbyProtoVisibility();
     updateResumeSessionVisibility();
 });
 document.getElementById('btnCloseLobby').addEventListener('click', () => document.getElementById('modalLobby').classList.remove('active'));
@@ -3833,38 +4380,26 @@ document.getElementById('btnDismissResume').addEventListener('click', () => {
     updateResumeSessionVisibility();
 });
 
-// 根据选择的通讯引擎切换公开房间列表的可见性：WebRTC 模式下不暴露大厅扫描
-document.querySelectorAll('input[name="netProto"]').forEach(radio => {
-    radio.addEventListener('change', updateLobbyProtoVisibility);
-});
-
-function updateLobbyProtoVisibility() {
-    const proto = document.querySelector('input[name="netProto"]:checked');
-    if (!proto) return;
-    const section = document.getElementById('publicRoomsSection');
-    if (!section) return;
-    const isMqtt = proto.value === 'mqtt';
-    section.style.display = isMqtt ? 'block' : 'none';
-    document.getElementById('chkPublicRoom').closest('label').style.display = isMqtt ? 'inline' : 'none';
-}
-
 document.getElementById('btnCreateRoomSubmit').addEventListener('click', () => {
     // 已在房间中时直接销毁旧房间并创建新的，不再阻止
     if (netEngine.roomCode || netEngine.isActive()) {
+        // 通知旧房间内的对手：我已离开
+        netEngine.send({ type: 'peer_left' });
         netEngine.announceHostClose();
         netEngine.cleanup();
         netEngine.roomCode = null;
         netEngine.myColor = null;
         netEngine.isHost = false;
         netEngine.isSpectator = false;
+        netEngine.lastPeerSeen = 0;
+        netEngine.peerMaybeOffline = false;
+        hideUndoPrompt();
         clearChat();
         clearRoomSession();
     }
-    const proto = document.querySelector('input[name="netProto"]:checked').value;
     const color = document.getElementById('selHostColor').value;
     const isPub = document.getElementById('chkPublicRoom').checked;
 
-    netEngine.proto = proto;
     setMode('online');
     netEngine.startHost(color, isPub);
     // 不立即关闭大厅弹窗：房主需要查看并复制房间码；待对手加入或主动关闭弹窗后再隐藏
@@ -3886,12 +4421,17 @@ document.getElementById('btnJoinManualRoom').addEventListener('click', () => {
     }
     // 已在房间中时直接销毁旧房间再加入新的，不再阻止
     if (netEngine.roomCode || netEngine.isActive()) {
+        // 通知旧房间内的对手：我已离开
+        netEngine.send({ type: 'peer_left' });
         netEngine.announceHostClose();
         netEngine.cleanup();
         netEngine.roomCode = null;
         netEngine.myColor = null;
         netEngine.isHost = false;
         netEngine.isSpectator = false;
+        netEngine.lastPeerSeen = 0;
+        netEngine.peerMaybeOffline = false;
+        hideUndoPrompt();
         clearChat();
         clearRoomSession();
     }
