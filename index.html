@@ -6661,131 +6661,174 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
     });
 });
 
-// ==================== PGN 导入（自定义弹窗，替代 prompt 避免输入截断） ====================
-document.getElementById('btnImportPgnConfirm').addEventListener('click', () => {
-    const pgnText = document.getElementById('importPgnTextarea').value;
-    const errorEl = document.getElementById('importPgnError');
-    errorEl.style.display = 'none';
-    errorEl.textContent = '';
-    if (!pgnText.trim()) {
-        errorEl.textContent = t('importPgnError');
-        errorEl.style.display = 'block';
-        return;
+// ==================== PGN 导入（向前预判消歧引擎：彻底解决同名双子阻塞） ====================
+(() => {
+    const rawBtn = document.getElementById('btnImportPgnConfirm');
+    if (!rawBtn) return;
+    const btnConfirm = rawBtn.cloneNode(true);
+    rawBtn.parentNode.replaceChild(btnConfirm, rawBtn);
+
+    const rawOpen = document.getElementById('btnImportPgn');
+    if (rawOpen) {
+        const btnOpen = rawOpen.cloneNode(true);
+        rawOpen.parentNode.replaceChild(btnOpen, rawOpen);
+        btnOpen.onclick = () => {
+            const ta = document.getElementById('importPgnTextarea');
+            const err = document.getElementById('importPgnError');
+            if (ta) ta.value = '';
+            if (err) { err.style.display = 'none'; err.textContent = ''; }
+            const modal = document.getElementById('modalImportPgn');
+            if (modal) modal.classList.add('active');
+            setTimeout(() => { if (ta) ta.focus(); }, 100);
+        };
     }
 
-    // 1. 深度清洗 PGN：去除头部元数据 [...]、多余的序号点 (如 "1." 或 "1...")、注释及结果标记
-    const movesText = pgnText
-        .replace(/\[[^\]]*\]/g, ' ')      // 移除 [Event "..."] 等头信息
-        .replace(/\{[^}]*\}/g, ' ')      // 移除可能存在的花括号注释
-        .replace(/\d+\.+/g, ' ')         // 移除 "1."、"1..." 等回合前缀
-        .replace(/\s+/g, ' ')            // 将多余空格/换行统一转为单空格
-        .trim();
+    const btnClose = document.getElementById('btnCloseImportPgn');
+    if (btnClose) btnClose.onclick = () => document.getElementById('modalImportPgn').classList.remove('active');
+    const btnCancel = document.getElementById('btnImportPgnCancel');
+    if (btnCancel) btnCancel.onclick = () => document.getElementById('modalImportPgn').classList.remove('active');
 
-    if (!movesText) {
-        errorEl.textContent = t('importPgnError');
-        errorEl.style.display = 'block';
-        return;
+    function normNotation(str) {
+        if (!str) return '';
+        return str.replace(/0-0-0/g, 'O-O-O').replace(/0-0/g, 'O-O')
+            .replace(/[!?]/g, '').replace(/\+#?$/, '').replace(/#$/, '')
+            .replace(/=[NBRQK]+/i, '').replace(' e.p.', '').trim();
     }
 
-    // 过滤掉终局标记 (1-0, 0-1, 1/2-1/2, *)
-    const notations = movesText.split(' ').filter(s => s && s !== '*' && !s.match(/^(1-0|0-1|½-½|1\/2-1\/2)$/));
-    if (notations.length === 0) {
-        errorEl.textContent = t('importPgnError');
-        errorEl.style.display = 'block';
-        return;
+    // 单步匹配：返回所有符合当前记谱的合法招法（可能有多个同名棋子都能走）
+    function getCandidateMoves(token, curTurn, curBoard, curEp) {
+        const clean = normNotation(token);
+        let promo = 'Q';
+        const pM = token.match(/=([NBRQK]+)/i);
+        if (pM) promo = pM[1][0].toUpperCase();
+
+        const allMoves = getAllLegalMoves(curTurn, curBoard, curEp);
+        const matched = [];
+
+        // 1. 标准记法匹配
+        for (const m of allMoves) {
+            if (normNotation(buildNotation(m, curBoard)) === clean) {
+                m.promoChoice = promo;
+                matched.push(m);
+            }
+        }
+        if (matched.length > 0) return matched;
+
+        // 2. 国际象棋简写匹配 (无 P 前缀)
+        for (const m of allMoves) {
+            const raw = normNotation(buildNotation(m, curBoard));
+            if (raw.startsWith('P') && raw.slice(1) === clean) {
+                m.promoChoice = promo;
+                matched.push(m);
+            }
+        }
+        if (matched.length > 0) return matched;
+
+        // 3. 坐标直接匹配 (处理二段/单步坐标)
+        const coords = clean.replace(/[^a-l1-8]/gi, '').toLowerCase();
+        if (coords.length === 6) {
+            for (const m of allMoves) {
+                if (m.type === 'double' && m.mid) {
+                    const mc = (posToName(m.from[0], m.from[1]) + posToName(m.mid[0], m.mid[1]) + posToName(m.to[0], m.to[1])).toLowerCase();
+                    if (mc === coords) { m.promoChoice = promo; matched.push(m); }
+                }
+            }
+        } else if (coords.length === 4) {
+            for (const m of allMoves) {
+                const mc = (posToName(m.from[0], m.from[1]) + posToName(m.to[0], m.to[1])).toLowerCase();
+                if (mc === coords) { m.promoChoice = promo; matched.push(m); }
+            }
+        }
+        return matched;
     }
 
-    if (netEngine.isActive()) {
-        if (!confirm(t('confirmReset'))) return;
-    }
-    setMode('pvp');
-    resetGame();
+    // 核心决策器：当有多个同名棋子可选时，向后看 1~2 步，选择能让后续棋步合法的走法
+    function resolveBestMove(tokens, currentIndex, curTurn, curBoard, curEp) {
+        const candidates = getCandidateMoves(tokens[currentIndex], curTurn, curBoard, curEp);
+        if (candidates.length === 0) return null;
+        if (candidates.length === 1 || currentIndex + 1 >= tokens.length) return candidates[0];
 
-    let imported = 0;
-    let failedAt = -1;
+        // 存在歧义分叉（如第 7 回合两个 NP 都能走 NPe5），模拟后续走法进行评分
+        let bestCand = candidates[0];
+        let maxLookahead = -1;
 
-    for (let i = 0; i < notations.length; i++) {
-        const notation = notations[i].trim();
-        if (!notation) continue;
+        for (const cand of candidates) {
+            const simBoard = cloneBoard(curBoard);
+            let simEp = applyMove(simBoard, cand);
+            let simTurn = curTurn === 'w' ? 'b' : 'w';
+            let validSteps = 0;
 
-        // 2. 解析升变类型（如 "Pe8=Q+" 中的 "Q"，默认为 "Q"）
-        const promoMatch = notation.match(/=([NBRQK])/i);
-        const promoChoice = promoMatch ? promoMatch[1].toUpperCase() : 'Q';
+            for (let look = 1; look <= 3 && currentIndex + look < tokens.length; look++) {
+                const nextToken = tokens[currentIndex + look];
+                const nextCands = getCandidateMoves(nextToken, simTurn, simBoard, simEp);
+                if (nextCands.length === 0) break;
+                validSteps++;
+                simEp = applyMove(simBoard, nextCands[0]);
+                simTurn = simTurn === 'w' ? 'b' : 'w';
+            }
 
-        // 3. 剥离影响匹配的末尾修饰符：将军(+), 将死(#), 评注(!, ?), 升变(=Q)
-        // 注意：奇美拉的融合记号 "+" 是在中间（如 Q+d4），这里的正则只去除【末尾】的将军加号或在非字母间的干扰
-        const cleanTarget = notation
-            .replace(/[!?]/g, '')            // 移除感叹号问号
-            .replace(/=[NBRQK]/i, '')        // 移除 =Q 等升变后缀
-            .replace(/\+#?$/, '')            // 移除末尾的将军(+)或将死(#)
-            .replace(/#$/, '')
-            .replace(' e.p.', '')
-            .trim();
-
-        // 在当前局面查找匹配的合法招法
-        const allMoves = getAllLegalMoves(turn, board, enPassantTarget);
-        const match = allMoves.find(m => {
-            // 剥离实时生成招法末尾可能带有的修饰符
-            const raw = buildNotation(m, board)
-                .replace(/[!?]/g, '')
-                .replace(/=[NBRQK]/i, '')
-                .replace(/\+#?$/, '')
-                .replace(/#$/, '')
-                .replace(' e.p.', '')
-                .trim();
-            return raw === cleanTarget;
-        });
-
-        if (!match) {
-            failedAt = i + 1;
-            break;
+            if (validSteps > maxLookahead) {
+                maxLookahead = validSteps;
+                bestCand = cand;
+            }
         }
 
-        // 4. 关键：将提取到的真实升变选择回填到招法对象中
-        match.promoChoice = promoChoice;
+        return bestCand;
+    }
 
-        // 应用招法
-        const boardBefore = cloneBoard(board);
-        const turnBefore = turn;
-        const epBefore = enPassantTarget;
-        enPassantTarget = applyMove(board, match);
+    btnConfirm.onclick = (e) => {
+        e.preventDefault();
+        let text = document.getElementById('importPgnTextarea').value;
+        const errEl = document.getElementById('importPgnError');
+        if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+        if (!text.trim()) return;
 
-        let n = buildNotation(match, boardBefore);
-        if (match.promoted) n += '=' + pieceCode(board[match.to[0]][match.to[1]].comps);
+        let prev; do { prev = text; text = text.replace(/\([^()]*\)/g, ' '); } while (text !== prev);
+        const tokens = text.replace(/\[[^\]]*\]/g, ' ').replace(/\{[^}]*\}/g, ' ').replace(/;[^\r\n]*/g, ' ')
+            .replace(/\$\d+/g, ' ').replace(/\b[eE]\.?[pP]\.?\b/g, ' ').replace(/\d+\s*\.+/g, ' ')
+            .replace(/\.{2,}/g, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
+            .split(' ').filter(s => s && s !== '*' && !s.match(/^(1-0|0-1|½-½|1\/2-1\/2)$/));
 
-        lastMove = { from: match.from.slice(), mid: match.mid ? match.mid.slice() : null, to: match.to.slice() };
-        if (match.type === 'castle' && match.rookFrom && match.rookTo) {
-            lastMove.rookFrom = match.rookFrom.slice();
-            lastMove.rookTo = match.rookTo.slice();
+        if (tokens.length === 0) return;
+        if (netEngine.isActive() && !confirm(t('confirmReset'))) return;
+
+        setMode('pvp');
+        resetGame();
+        let imported = 0, failedAt = -1;
+
+        for (let i = 0; i < tokens.length; i++) {
+            const m = resolveBestMove(tokens, i, turn, board, enPassantTarget);
+            if (!m) { failedAt = i + 1; break; }
+
+            const bB = cloneBoard(board), tB = turn, epB = enPassantTarget;
+            enPassantTarget = applyMove(board, m);
+            let n = buildNotation(m, bB);
+            if (m.promoted) n += '=' + pieceCode(board[m.to[0]][m.to[1]].comps);
+            lastMove = { from: m.from.slice(), mid: m.mid ? m.mid.slice() : null, to: m.to.slice() };
+            if (m.type === 'castle' && m.rookFrom && m.rookTo) {
+                lastMove.rookFrom = m.rookFrom.slice(); lastMove.rookTo = m.rookTo.slice();
+            }
+            gameStateHistory.push({ board: bB, turn: tB, enPassantTarget: epB, notation: n, lastMove: Object.assign({}, lastMove) });
+            bumpPosition();
+            turn = turn === 'w' ? 'b' : 'w';
+            imported++;
         }
 
-        gameStateHistory.push({
-            board: boardBefore,
-            turn: turnBefore,
-            enPassantTarget: epBefore,
-            notation: n,
-            lastMove: Object.assign({}, lastMove)
-        });
+        rebuildLog();
+        render();
+        checkEndConditions(false);
+        turnStartTime = 0;
+        stopMoveTimer();
+        updateMoveTimerDisplay();
+        document.getElementById('modalImportPgn').classList.remove('active');
 
-        bumpPosition();
-        turn = turn === 'w' ? 'b' : 'w';
-        imported++;
-    }
-
-    rebuildLog();
-    render();
-    checkEndConditions(false);
-    turnStartTime = 0;
-    stopMoveTimer();
-    updateMoveTimerDisplay();
-
-    document.getElementById('modalImportPgn').classList.remove('active');
-    if (failedAt > 0) {
-        netEngine.logSys(t('importPgnPartial', imported, failedAt));
-    } else {
-        netEngine.logSys(t('importPgnSuccess', imported));
-    }
-});
+        if (failedAt > 0) {
+            netEngine.logSys(t('importPgnPartial', imported, failedAt));
+        } else {
+            netEngine.logSys(t('importPgnSuccess', imported));
+        }
+    };
+})();
 
 // ==================== 键盘快捷键系统 ====================
 // Ctrl+Z / Cmd+Z: 悔棋（本地模式或房主在线模式）
