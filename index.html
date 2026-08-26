@@ -321,6 +321,13 @@
         background: var(--sel) !important; 
         z-index: 10; /* 关键：让正在飞行的起始格浮在所有其他格子背景之上 */
     }
+    /* 王车易位时参与易位的车所在格：与 selected 一致的黄色高亮，
+       额外加 accent 边框，避免和真正选中的格子混淆 */
+    .square.castle-rook {
+        background: var(--sel) !important;
+        z-index: 9;
+        box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 65%, transparent);
+    }
     .square.last-from, .demo-cell.last-from { background: var(--last-from) !important; }
     .square.last-to, .demo-cell.last-to   { background: var(--last-to) !important; }
     .square.last-mid, .demo-cell.last-mid  { background: var(--last-mid) !important; }
@@ -2139,7 +2146,7 @@ const I18N = {
         msgPeerReconnected: "Соперник переподключился",
         msgYouRejoined: "Повторный вход в комнату, синхронизация…",
         msgPlayerLeftWaiting: "Соперник отключился, ожидание переподключения…",
-        msgHostGoneWaiting: "Хост отключился, ожидание接管 комнаты…",
+        msgHostGoneWaiting: "Хост отключился, ожидаем передачи управления комнатой…",
         msgTookOverHost: "Вы стали новым хостом комнаты",
         msgRoomTakenOver: "Комната передана, подключение в качестве игрока…",
         msgRoomCodeCollision: "Обнаружено совпадение кодов, PeerJS разрешит конфликт",
@@ -2166,7 +2173,7 @@ const I18N = {
         msgPromotedToPlayer: "Вы вошли в игру как игрок",
         capturedByWhite: "Белые взяли",
         capturedByBlack: "Чёрные взяли",
-        msgResumeRetry: "Ожидание接管, повторная попытка…",
+        msgResumeRetry: "Ожидание перехода управления к одноранговому узлу, повторная попытка…",
         reconnectSubtext: "Прошло {0}с, автоматическая повторная попытка…",
         manualReconnect: "Переподключиться",
         msgPeerCloudDown: "Связь с сервером потеряна, переподключение…",
@@ -2517,6 +2524,9 @@ let timerInitialMs = 0;       // 初始时间（ms），unlimited 模式为 0
 let timerIncrementMs = 0;     // 每步增量（ms）
 let whiteRemainingMs = 0;     // 白方剩余时间（限时模式）
 let blackRemainingMs = 0;     // 黑方剩余时间（限时模式）
+// 暂停状态：当对手掉线时暂停本地计时器，避免掉线期间持续计时导致双方时间偏差
+let timerPaused = false;      // 是否处于暂停状态
+let pauseStartTime = 0;       // 暂停开始时间戳（用于恢复时调整 turnStartTime）
 // 特效开关
 let effectsFlash = true;
 let effectsArrow = true;
@@ -3137,7 +3147,10 @@ function finishTurn() {
     currentLegalMoves = [];
 
     // 计时：累计刚结束回合方的用时
-    if (turnStartTime) {
+    // 远程招法由 applyTimerSnapshot 同步对方权威时间，跳过本地累计避免双重计时
+    const _isRemote = netEngine.isRemoteMove;
+    const _hasRemoteSnap = !!(netEngine._pendingTimerSnap);
+    if (turnStartTime && !timerPaused && (!_isRemote || !_hasRemoteSnap)) {
         const elapsed = Date.now() - turnStartTime;
         if (turn === 'w') whiteTimeMs += elapsed; else blackTimeMs += elapsed;
         // 限时模式：扣除剩余时间 + 增加增量
@@ -3167,6 +3180,9 @@ function finishTurn() {
 
     turn = turn === 'w' ? 'b' : 'w';
     turnStartTime = Date.now();  // 新回合开始计时
+    // 若计时器处于暂停状态（对手掉线），同步 pauseStartTime 为新回合开始时刻，
+    // 否则后续 resumeMoveTimer 会用旧的 pauseStartTime 平移 turnStartTime，导致新回合被错误地"提前计时"
+    if (timerPaused) pauseStartTime = turnStartTime;
     // 第一步走子后启动计时器 interval（之前未启动）
     if (!moveTimerInterval && !isGameOver) {
         startMoveTimer();
@@ -3179,11 +3195,18 @@ function finishTurn() {
 // ==================== 计时器 ====================
 function startMoveTimer() {
     stopMoveTimer();
-    turnStartTime = Date.now();
+    // 暂停状态下不启动 interval，避免持续计时；仅刷新一次显示
+    // turnStartTime / pauseStartTime 已由 finishTurn 或 applyTimerSnapshot 设置好
+    if (timerPaused) {
+        updateMoveTimerDisplay();
+        return;
+    }
+    // 仅在未设置时初始化 turnStartTime；外部（如 applyTimerSnapshot）可能已设置精确值
+    if (!turnStartTime) turnStartTime = Date.now();
     moveTimerInterval = setInterval(() => {
         updateMoveTimerDisplay();
         // 限时模式：检查超时
-        if (timerMode !== 'unlimited' && !isGameOver) {
+        if (timerMode !== 'unlimited' && !isGameOver && !timerPaused) {
             checkTimeout();
         }
     }, 200);
@@ -3194,10 +3217,41 @@ function stopMoveTimer() {
     if (moveTimerInterval) { clearInterval(moveTimerInterval); moveTimerInterval = null; }
 }
 
+// 暂停计时器：保留 turnStartTime 不变，仅停止 interval；恢复时按暂停时长平移 turnStartTime
+function pauseMoveTimer() {
+    if (timerPaused) return;
+    timerPaused = true;
+    pauseStartTime = Date.now();
+    if (moveTimerInterval) { clearInterval(moveTimerInterval); moveTimerInterval = null; }
+    updateMoveTimerDisplay();
+}
+
+// 恢复计时器：把暂停期间的时长加到 turnStartTime 上，使暂停时段不计入用时
+function resumeMoveTimer() {
+    if (!timerPaused) return;
+    timerPaused = false;
+    if (turnStartTime && pauseStartTime) {
+        turnStartTime += (Date.now() - pauseStartTime);
+    }
+    pauseStartTime = 0;
+    if (!isGameOver && gameStateHistory.length > 0 && !moveTimerInterval) {
+        if (!turnStartTime) turnStartTime = Date.now();
+        moveTimerInterval = setInterval(() => {
+            updateMoveTimerDisplay();
+            if (timerMode !== 'unlimited' && !isGameOver && !timerPaused) {
+                checkTimeout();
+            }
+        }, 200);
+    }
+    updateMoveTimerDisplay();
+}
+
 function resetMoveTimer() {
     whiteTimeMs = 0;
     blackTimeMs = 0;
     turnStartTime = 0;
+    timerPaused = false;
+    pauseStartTime = 0;
     // 限时模式：重置剩余时间
     if (timerMode !== 'unlimited') {
         whiteRemainingMs = timerInitialMs;
@@ -3276,13 +3330,15 @@ function formatTime(ms) {
 function updateMoveTimerDisplay() {
     const el = document.getElementById('moveTimer');
     if (!el) return;
-    const currentTurnElapsed = turnStartTime ? (Date.now() - turnStartTime) : 0;
+    // 暂停时使用 pauseStartTime 作为"现在"，使显示冻结在暂停瞬间
+    const now = timerPaused ? pauseStartTime : Date.now();
+    const currentTurnElapsed = turnStartTime ? Math.max(0, now - turnStartTime) : 0;
     if (timerMode !== 'unlimited') {
         // 限时模式：显示剩余时间
         const whiteRem = Math.max(0, whiteRemainingMs - (turn === 'w' ? currentTurnElapsed : 0));
         const blackRem = Math.max(0, blackRemainingMs - (turn === 'b' ? currentTurnElapsed : 0));
-        const whiteActive = turn === 'w' && !isGameOver ? ' timer-active' : '';
-        const blackActive = turn === 'b' && !isGameOver ? ' timer-active' : '';
+        const whiteActive = turn === 'w' && !isGameOver && !timerPaused ? ' timer-active' : '';
+        const blackActive = turn === 'b' && !isGameOver && !timerPaused ? ' timer-active' : '';
         const whiteLow = whiteRem < 30000 ? ' timer-low' : '';
         const blackLow = blackRem < 30000 ? ' timer-low' : '';
         el.innerHTML = '<span class="timer-side' + whiteActive + whiteLow + '"><span class="timer-dot w-dot"></span>' + formatTime(whiteRem) + '</span>' +
@@ -3292,12 +3348,115 @@ function updateMoveTimerDisplay() {
         // 无限模式：显示累计用时
         const whiteTotal = whiteTimeMs + (turn === 'w' ? currentTurnElapsed : 0);
         const blackTotal = blackTimeMs + (turn === 'b' ? currentTurnElapsed : 0);
-        const whiteActive = turn === 'w' && !isGameOver ? ' timer-active' : '';
-        const blackActive = turn === 'b' && !isGameOver ? ' timer-active' : '';
+        const whiteActive = turn === 'w' && !isGameOver && !timerPaused ? ' timer-active' : '';
+        const blackActive = turn === 'b' && !isGameOver && !timerPaused ? ' timer-active' : '';
         el.innerHTML = '<span class="timer-side' + whiteActive + '"><span class="timer-dot w-dot"></span>' + formatTime(whiteTotal) + '</span>' +
                        '<span class="timer-sep">·</span>' +
                        '<span class="timer-side' + blackActive + '"><span class="timer-dot b-dot"></span>' + formatTime(blackTotal) + '</span>';
     }
+}
+
+// 生成当前计时器状态快照（用于网络同步）
+// turnStartElapsed 为"当前回合已用时"——接收方据此用本地时钟推算 turnStartTime
+function getTimerSnapshot() {
+    const now = timerPaused ? pauseStartTime : Date.now();
+    let turnStartElapsed = 0;
+    if (turnStartTime) {
+        turnStartElapsed = Math.max(0, now - turnStartTime);
+    }
+    return {
+        wElapsed: whiteTimeMs,
+        bElapsed: blackTimeMs,
+        wRemain: Math.max(0, whiteRemainingMs),
+        bRemain: Math.max(0, blackRemainingMs),
+        turnStartElapsed: turnStartElapsed,
+        paused: timerPaused
+    };
+}
+
+// 生成"刚走完一步后的"计时器快照（用于走子消息）
+// 即把当前回合的已用时累计到走子方，并应用增量，turnStartElapsed 重置为 0（新回合）
+function getTimerSnapshotForMove() {
+    let postW = whiteTimeMs, postB = blackTimeMs;
+    let postWR = whiteRemainingMs, postBR = blackRemainingMs;
+    if (turnStartTime && !timerPaused) {
+        const elapsed = Date.now() - turnStartTime;
+        if (elapsed > 0) {
+            if (turn === 'w') {
+                postW = whiteTimeMs + elapsed;
+                if (timerMode !== 'unlimited') {
+                    postWR = whiteRemainingMs - elapsed + timerIncrementMs;
+                }
+            } else {
+                postB = blackTimeMs + elapsed;
+                if (timerMode !== 'unlimited') {
+                    postBR = blackRemainingMs - elapsed + timerIncrementMs;
+                }
+            }
+        }
+    } else if (timerPaused && turnStartTime && pauseStartTime) {
+        // 暂停期间走子：用暂停瞬间的 elapsed
+        const elapsed = Math.max(0, pauseStartTime - turnStartTime);
+        if (elapsed > 0) {
+            if (turn === 'w') {
+                postW = whiteTimeMs + elapsed;
+                if (timerMode !== 'unlimited') {
+                    postWR = whiteRemainingMs - elapsed + timerIncrementMs;
+                }
+            } else {
+                postB = blackTimeMs + elapsed;
+                if (timerMode !== 'unlimited') {
+                    postBR = blackRemainingMs - elapsed + timerIncrementMs;
+                }
+            }
+        }
+    }
+    return {
+        wElapsed: postW,
+        bElapsed: postB,
+        wRemain: Math.max(0, postWR),
+        bRemain: Math.max(0, postBR),
+        turnStartElapsed: 0,  // 新回合刚启动，已用时为 0
+        paused: false
+    };
+}
+
+// 应用网络同步过来的计时器快照（来自房主或对手）
+// 这是计时器同步的权威来源：所有玩家/观战者据此校准本地时间
+// 关键：host 是唯一权威。client 的本地时钟只用于"显示刷新"，所有数值均由 snapshot 覆盖
+function applyTimerSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    const safeNum = (v, def) => (typeof v === 'number' && isFinite(v) && v >= 0) ? v : def;
+    whiteTimeMs = safeNum(snap.wElapsed, whiteTimeMs);
+    blackTimeMs = safeNum(snap.bElapsed, blackTimeMs);
+    whiteRemainingMs = safeNum(snap.wRemain, whiteRemainingMs);
+    blackRemainingMs = safeNum(snap.bRemain, blackRemainingMs);
+    const tse = safeNum(snap.turnStartElapsed, 0);
+    // turnStartElapsed = "当前回合在快照生成瞬间已用时"
+    // 接收方按本地时钟反推 turnStartTime = now - tse
+    // 网络延迟（通常 < 500ms）造成的偏差可接受，远小于此前 10s 偏差
+    turnStartTime = tse > 0 ? (Date.now() - tse) : (gameStateHistory.length > 0 ? Date.now() : 0);
+    // 处理暂停状态：若快照说暂停，则本地也进入暂停（用于观战者同步房主暂停状态）
+    if (snap.paused === true) {
+        timerPaused = true;
+        pauseStartTime = Date.now();  // 暂停瞬间为"现在"
+        if (moveTimerInterval) { clearInterval(moveTimerInterval); moveTimerInterval = null; }
+    } else {
+        timerPaused = false;
+        pauseStartTime = 0;
+        // 重启 interval 但不重置 turnStartTime（已按 tse 计算好）
+        if (moveTimerInterval) { clearInterval(moveTimerInterval); moveTimerInterval = null; }
+        if (!isGameOver && gameStateHistory.length > 0 && turnStartTime) {
+            moveTimerInterval = setInterval(() => {
+                updateMoveTimerDisplay();
+                if (timerMode !== 'unlimited' && !isGameOver && !timerPaused) {
+                    checkTimeout();
+                }
+            }, 200);
+        }
+    }
+    updateMoveTimerDisplay();
+    if (!isGameOver && !timerPaused && timerMode !== 'unlimited') checkTimeout();
 }
 
 function checkEndConditions(justMoved) {
@@ -3805,6 +3964,16 @@ function render() {
                 if (lastMove.rookTo && lastMove.rookTo[0] === r && lastMove.rookTo[1] === c) sq.classList.add('last-to');
             }
             if (selectedSq && selectedSq[0] === r && selectedSq[1] === c) sq.classList.add('selected');
+            // 王车易位预览：把参与易位的车所在格也高亮成"选中"样式，
+            // 让玩家清楚看到哪一个车会被卷入易位
+            if (!isGameOver && !aiThinking && !step1State && selectedSq) {
+                for (const m of currentLegalMoves) {
+                    if (m.type === 'castle' && m.rookFrom &&
+                        m.rookFrom[0] === r && m.rookFrom[1] === c) {
+                        sq.classList.add('castle-rook');
+                    }
+                }
+            }
             if (checkSq === r + ',' + c) sq.classList.add('in-check');
             if (step1State && step1State.mid[0] === r && step1State.mid[1] === c) sq.classList.add('mid-path');
 
@@ -3987,6 +4156,17 @@ function evaluateBoard(b, aiColor) {
     return aiColor === 'w' ? score : -score;
 }
 
+// 走法排序评分：用于 alpha-beta 剪枝前置好的走法（吃子/晋升/易位优先）
+// 不影响最终选出的最优解，只影响搜索效率
+function moveOrderScore(m) {
+    let s = 0;
+    if (m.isCapture || m.step1Capture || m.step2Capture) s += 1000;
+    if (m.isFusion || m.step1Fusion || m.step2Fusion) s += 500;
+    if (m.promoted) s += 800;
+    if (m.type === 'castle') s += 100;
+    return s;
+}
+
 function minimax(b, depth, alpha, beta, isMax, aiColor, curTurn, ep) {
     if (depth === 0 || !hasRoyalUnit('w', b) || !hasRoyalUnit('b', b)) return evaluateBoard(b, aiColor);
 
@@ -3995,6 +4175,10 @@ function minimax(b, depth, alpha, beta, isMax, aiColor, curTurn, ep) {
         if (isKingInCheck(curTurn, b)) return isMax ? -80000 : 80000;
         return 0;
     }
+
+    // 移动排序：把吃子/晋升等"看起来更好"的走法放在前面，让 alpha-beta 更早剪枝
+    // 不改变走法集合，只改变遍历顺序
+    moves.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
 
     const nextTurn = curTurn === 'w' ? 'b' : 'w';
     if (isMax) {
@@ -4068,12 +4252,20 @@ function triggerAiMove(expectedColor) {
                     if (score > bestScore) { bestScore = score; best = m; }
                 }
             } else {
+                // 大师 AI：minimax 深度从 1 提升到 2（共 3 步前瞻：我→对手→我），
+                // 顶层走法也按 moveOrderScore 排序，使 alpha-beta 更早剪枝、性能可控。
+                // 顶层调用前 alpha = -Inf, beta = +Inf，因此第一手不会被剪枝，
+                // 后续走法通过 alpha-beta 收窄窗口、配合 move ordering 高效剪枝。
+                const sortedLegal = legal.slice().sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
                 let bestScore = -Infinity;
-                for (const m of legal) {
+                let alpha = -Infinity, beta = Infinity;
+                for (const m of sortedLegal) {
                     const vb = cloneBoard(board);
                     const nextEp = applyMove(vb, m);
-                    const score = minimax(vb, 1, -Infinity, Infinity, false, turn, enemyColor, nextEp) + Math.random() * 2;
+                    // 深度 2（含本步共 3-ply），加 0-2cp 随机扰动避免完全确定性
+                    const score = minimax(vb, 2, alpha, beta, false, turn, enemyColor, nextEp) + Math.random() * 2;
                     if (score > bestScore) { bestScore = score; best = m; }
+                    if (score > alpha) alpha = score;
                 }
             }
         }
@@ -4280,8 +4472,8 @@ class NetworkEngine {
             try { this.connections[pid].conn.close(); } catch(e) {}
         }
         this.connections = {};
-        // 房主使用可预测的 PeerID（chmr128-<roomCode>），加入者使用随机 ID
-        // ICE 配置：多 STUN 服务器提升 NAT 穿透成功率（无免费 TURN，但多 STUN 已覆盖绝大多数场景）
+        // 显式使用 JSON 序列化：BinaryPack 在某些边缘场景下会损坏大对象（含嵌套数组的 gameStateHistory）
+        // JSON 序列化更可预测、可调试，且 PeerJS 内部会处理 chunking
         const peerOptions = {
             config: {
                 iceServers: [
@@ -4292,7 +4484,8 @@ class NetworkEngine {
                     { urls: 'stun:stun4.l.google.com:19302' }
                 ]
             },
-            debug: 1
+            debug: 1,
+            serialization: 'json'
         };
         this.peer = peerId ? new Peer(peerId, peerOptions) : new Peer(peerOptions);
 
@@ -4372,7 +4565,7 @@ class NetworkEngine {
                     // 注意：不在此处调用 _startRoomHeartbeat，
                     // 等 DataConnection open 后由 _setupJoinerConnection 内的回调启动
                     this.initPeerJS(null, () => {
-                        const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true });
+                        const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true, serialization: 'json' });
                         this._setupJoinerConnection(conn);
                         saveRoomSession();
                     });
@@ -4482,6 +4675,13 @@ class NetworkEngine {
             // 初始化对手追踪时间戳
             this.lastPeerSeen = Date.now();
             this.peerMaybeOffline = false;
+            // 连接已打开：若计时器处于暂停状态（掉线重连场景），恢复运行
+            // 安全：仅当已有走子且未终局时才恢复；首次加入时 timerPaused=false，无副作用
+            if (typeof timerPaused !== 'undefined' && timerPaused &&
+                typeof resumeMoveTimer === 'function' &&
+                gameStateHistory.length > 0 && !isGameOver) {
+                resumeMoveTimer();
+            }
             // 连接已打开，启动心跳与掉线监控
             this._startRoomHeartbeat();
             updateStatusDisplay();
@@ -4496,8 +4696,9 @@ class NetworkEngine {
         conn.on('close', () => {
             const entry = this.connections[conn.peer];
             if (entry && entry.conn === conn) {
-                delete this.connections[conn.peer];
-                this._onHostGone();
+                // 走统一的连接关闭处理路径（含暂停计时器、清理等），
+                // 而非直接 _onHostGone，否则会跳过 pauseMoveTimer 导致双方计时偏差
+                this._handleConnectionClose(conn.peer);
             }
         });
 
@@ -4526,12 +4727,23 @@ class NetworkEngine {
                 this.peerMaybeOffline = false;
                 this._roomJoined = false;
                 document.getElementById('hostWaitText').textContent = t('waitingPlayer');
+                // 暂停本地计时器，避免掉线期间持续计时导致双方时间偏差
+                // 待对方重连后会通过 sync 重新同步并恢复
+                if (typeof pauseMoveTimer === 'function' && gameStateHistory.length > 0 && !isGameOver) {
+                    pauseMoveTimer();
+                    // 广播暂停状态给所有观战者，让他们的计时器也同步暂停
+                    this._forwardToOtherPeers({ type: 'timer_state', timer: getTimerSnapshot(), _senderId: this.clientId }, peerId);
+                }
                 // 通知所有观战者：玩家已离开，让他们的"加入对局"按钮变为可见
                 this._forwardToOtherPeers({ type: 'player_left', _senderId: this.clientId }, peerId);
                 updateStatusDisplay();
                 saveRoomSession();
             } else {
                 // 加入者侧：房主断开 → 走接管流程
+                // 同样暂停计时器，避免接管等待期间继续计时
+                if (typeof pauseMoveTimer === 'function' && gameStateHistory.length > 0 && !isGameOver) {
+                    pauseMoveTimer();
+                }
                 this._onHostGone();
             }
         } else {
@@ -4628,7 +4840,7 @@ class NetworkEngine {
         if (Object.keys(this.connections).length > 0) return;
 
         try {
-            const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true });
+            const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true, serialization: 'json' });
             this._setupJoinerConnection(conn);
             // 连接尝试超时保护：既未 open 也未 error（对端后台 / ICE 僵局）时 10s 后重试
             let attemptTimer = setTimeout(() => {
@@ -4651,6 +4863,12 @@ class NetworkEngine {
                     this._hostGoneTimer = null;
                 }
                 this.logSys(t('msgPeerReconnected'));
+                // 重连成功：恢复本地计时器（之前因 peer 掉线暂停）。
+                // 即使后续 sync 因校验失败被拒绝，本方计时器也应正常运转，
+                // 否则会出现"重新进入后不能动、时间也不动"的死锁状态。
+                if (typeof resumeMoveTimer === 'function' && gameStateHistory.length > 0 && !isGameOver) {
+                    resumeMoveTimer();
+                }
                 // _startRoomHeartbeat 已由 _setupJoinerConnection 的 open 回调启动
                 updateStatusDisplay();
                 saveRoomSession();
@@ -4698,7 +4916,13 @@ class NetworkEngine {
         document.getElementById('hostInfoBox').style.display = 'block';
         document.getElementById('hostWaitText').textContent = t('waitingPlayer');
 
-        this.logSys(t('msgTookOverHost'));
+        // 区分两种接管场景，显示不同提示：
+        // - 原是加入者，房主掉线后接管：msgTookOverHost
+        // - 原是房主（resume），重连失败后重新接管自己的房间：msgReconnected
+        const wasOriginalHost = !!(this._resumeSession && this._resumeSession.isHost);
+        this.logSys(wasOriginalHost ? t('msgReconnected') : t('msgTookOverHost'));
+        // 清除 resume 状态（若仍在 resume 中）
+        if (this._isResuming) this._clearResumeState();
 
         // 如果是公开房间，确保 MQTT 信标广播在运行
         this._ensureBeacon();
@@ -4830,33 +5054,62 @@ class NetworkEngine {
     }
 
     // 远程招法队列：动画进行中时缓冲远程 move，避免双动画并发损坏棋盘 / DOM
-    _enqueueRemoteMove(m) {
-        this._remoteMoveQueue.push(m);
+    // 同时携带 timer 快照，待 commitMove+finishTurn 后应用，确保双方计时同步
+    _enqueueRemoteMove(m, timerSnap) {
+        this._remoteMoveQueue.push({ move: m, timer: timerSnap });
         this._drainRemoteMoveQueue();
     }
     _drainRemoteMoveQueue() {
         if (isAnimating) return;
-        const m = this._remoteMoveQueue.shift();
-        if (!m) return;
+        const item = this._remoteMoveQueue.shift();
+        if (!item) return;
+        const m = item.move;
+        const timerSnap = item.timer;
+        // 在 isRemoteMove 期间记录待应用的 timer 快照，finishTurn 据此跳过本地累计
         this.isRemoteMove = true;
+        this._pendingTimerSnap = timerSnap || null;
         commitMove(m, () => {
-            this.isRemoteMove = false;
+            // 注意：finishTurn 必须先执行（轮换 turn、检查终局），再清 isRemoteMove，
+            // 否则 finishTurn 会误以为是本地走子而重复累计用时
             finishTurn();
+            this.isRemoteMove = false;
+            // 应用权威时间快照（覆盖 turnStartTime 与剩余时间）
+            // 即使 finishTurn 已设置 turnStartTime，applyTimerSnapshot 会重置为正确值
+            if (timerSnap) {
+                applyTimerSnapshot(timerSnap);
+            }
+            this._pendingTimerSnap = null;
             // 继续排空队列（commitMove 的动画完成后 isAnimating 已为 false）
             this._drainRemoteMoveQueue();
         });
     }
 
     // 校验 sync 消息结构，防止恶意 / 错误 payload 崩溃 UI
+    // 设计原则：宽松接受合法数据，严格拒绝明显错误（非数组 board / 非 w-b turn 等）
     _validateSync(data) {
         if (!data || typeof data !== 'object') return false;
+        // 防御 PeerJS 偶发把 ArrayBuffer / 字符串原样递交（极少见但需处理）
+        if (Array.isArray(data) || data instanceof ArrayBuffer) return false;
         if (!Array.isArray(data.board) || data.board.length !== 8) return false;
         for (const row of data.board) {
             if (!Array.isArray(row) || row.length !== 12) return false;
+            // 仅校验每个格子"看起来像 piece"：null/undefined 或带 color/comps 的对象
+            // 不深查 comps 内容，避免误杀 PeerJS 反序列化边缘差异
+            for (const cell of row) {
+                if (cell === null || cell === undefined) continue;
+                if (typeof cell !== 'object') return false;
+                // color 必须是 'w' 或 'b'，但允许兼容旧版的缺失情况（按 null 处理）
+                if (cell.color !== 'w' && cell.color !== 'b') return false;
+            }
         }
         if (data.turn !== 'w' && data.turn !== 'b') return false;
-        if (data.enPassantTarget !== null && data.enPassantTarget !== undefined &&
-            !(Array.isArray(data.enPassantTarget) && data.enPassantTarget.length === 2)) return false;
+        // enPassantTarget 在本实现中是 { r, c, pawnPos: [r, c] } 对象（非数组！）
+        // 接受 null / undefined / 含 r 和 c 字段的对象
+        if (data.enPassantTarget !== null && data.enPassantTarget !== undefined) {
+            const ep = data.enPassantTarget;
+            if (typeof ep !== 'object') return false;
+            if (typeof ep.r !== 'number' || typeof ep.c !== 'number') return false;
+        }
         if (data.history !== undefined && data.history !== null && !Array.isArray(data.history)) return false;
         return true;
     }
@@ -4901,10 +5154,19 @@ class NetworkEngine {
         if (fromPeerId && this.connections[fromPeerId]) {
             const entry = this.connections[fromPeerId];
             if (entry.role === 'player') {
-                const wasOffline = this.peerMaybeOffline;
+                const wasOffline = this.peerMaybeOffline || timerPaused;
                 this.lastPeerSeen = Date.now();
                 this.peerMaybeOffline = false;
-                if (wasOffline) this.logSys(t('msgPeerReconnected'));
+                if (wasOffline) {
+                    this.logSys(t('msgPeerReconnected'));
+                    // 对手重连：恢复本地计时器（之前因 peer 掉线 / close 事件暂停）
+                    // 仅在已有走子且未终局时恢复
+                    if (typeof resumeMoveTimer === 'function' && gameStateHistory.length > 0 && !isGameOver) {
+                        resumeMoveTimer();
+                        // 广播恢复后的计时器状态给所有观战者
+                        this._forwardToOtherPeers({ type: 'timer_state', timer: getTimerSnapshot(), _senderId: this.clientId }, fromPeerId);
+                    }
+                }
             }
         }
 
@@ -4926,7 +5188,11 @@ class NetworkEngine {
                     }
                 }
                 if (entry.pendingSync) {
-                    // 通过该 peer 专属 DataConnection 推送当前局面
+                    // 玩家重连或新加入：先把 host 本地计时器恢复（若是暂停状态），再发同步
+                    if (!data.isSpectator && typeof resumeMoveTimer === 'function' && timerPaused) {
+                        resumeMoveTimer();
+                    }
+                    // 通过该 peer 专属 DataConnection 推送当前局面 + 权威计时器快照
                     this._sendToPeer(fromPeerId, {
                         type: 'sync',
                         board, turn, enPassantTarget,
@@ -4934,7 +5200,8 @@ class NetworkEngine {
                         hostColor: this.myColor,
                         timerMode: timerMode,
                         timerInitialMs: timerInitialMs,
-                        timerIncrementMs: timerIncrementMs
+                        timerIncrementMs: timerIncrementMs,
+                        timer: getTimerSnapshot()
                     });
                     entry.pendingSync = false;
                 }
@@ -4952,9 +5219,33 @@ class NetworkEngine {
                 updateStatusDisplay();
             }
         } else if (data.type === 'sync') {
+            // 鉴权：房主不接受 sync（房主是局面与计时的权威来源）
+            // 防止恶意/伪造的 sync 覆盖房主本地状态
+            if (this.isHost) {
+                // 但若本方处于 resume 状态（_isResuming=true），说明本方原是房主但对方已接管，
+                // 此时收到的 sync 是合法的——清除 resume 状态并继续处理
+                if (this._isResuming) {
+                    this._clearResumeState();
+                } else {
+                    return;
+                }
+            }
             // 结构校验：防止恶意 / 错误 payload 崩溃棋盘渲染
             if (!this._validateSync(data)) {
+                // 调试日志：把校验失败的数据形状记录到控制台，便于定位 PeerJS 传输异常
+                try {
+                    const shape = data ? `board:${Array.isArray(data.board) ? data.board.length : typeof data.board}, turn:${typeof data.turn}, keys:${Object.keys(data).join(',')}` : 'null';
+                    console.warn('[sync] bad payload:', shape);
+                } catch(e) {}
                 this.logSys('⚠ ' + t('msgBadSync'));
+                // 即使 sync 校验失败，仍尝试恢复本地计时器（避免"重新进入后不能动"死锁）
+                if (typeof resumeMoveTimer === 'function' && gameStateHistory.length > 0 && !isGameOver) {
+                    resumeMoveTimer();
+                }
+                // 若有 timer 快照但仍可应用（部分场景：board 损坏但 timer 完好）
+                if (data && data.timer && typeof data.timer === 'object') {
+                    applyTimerSnapshot(data.timer);
+                }
                 return;
             }
             board = data.board;
@@ -4988,14 +5279,18 @@ class NetworkEngine {
                 const customRow = document.getElementById('customTimerRow');
                 if (customRow) customRow.style.display = data.timerMode === 'custom' ? 'flex' : 'none';
             }
-            // sync 后局面重置，重置计时器（非观战者才计时）
-            // 仅在已有走子时启动 interval（第一步走子后由 finishTurn 启动）
-            if (!this.isSpectator) {
-                resetMoveTimer();
-                if (gameStateHistory.length > 0) {
-                    startMoveTimer();
-                } else {
-                    updateMoveTimerDisplay();
+            // 应用房主权威计时器快照：覆盖本地累计时间、turnStartTime、暂停状态
+            // 这同时会重启 interval（若对局进行中），无需再调用 startMoveTimer
+            applyTimerSnapshot(data.timer);
+            // 若快照未提供（兼容旧版），仍走旧的 resetMoveTimer 路径
+            if (!data.timer) {
+                if (!this.isSpectator) {
+                    resetMoveTimer();
+                    if (gameStateHistory.length > 0) {
+                        startMoveTimer();
+                    } else {
+                        updateMoveTimerDisplay();
+                    }
                 }
             }
             updateStatusDisplay();
@@ -5017,8 +5312,8 @@ class NetworkEngine {
                     return;
                 }
             }
-            // 入队：动画进行中时缓冲，避免双动画竞态
-            this._enqueueRemoteMove(data.move);
+            // 入队：动画进行中时缓冲，避免双动画竞态；同时携带 timer 快照
+            this._enqueueRemoteMove(data.move, data.timer);
             // 房主转发招法给所有观战者
             this._forwardToOtherPeers(data, fromPeerId);
         } else if (data.type === 'chat') {
@@ -5027,9 +5322,22 @@ class NetworkEngine {
             // 房主转发聊天给所有其他 peer（玩家↔观战者互通）
             this._forwardToOtherPeers(data, fromPeerId);
         } else if (data.type === 'undo_req') {
+            // 鉴权：仅接受 player 角色的悔棋请求
+            const reqEntry = this.connections[fromPeerId];
+            if (!reqEntry || reqEntry.role !== 'player') return;
             showUndoPrompt();
             this._forwardToOtherPeers(data, fromPeerId);
         } else if (data.type === 'undo_resp') {
+            // 鉴权 + 防重放：仅当本方有"待响应的悔棋请求"时才接受响应
+            // 防止恶意 peer 在无请求情况下伪造 accept 强制本方 undoMove
+            const reqEntry2 = this.connections[fromPeerId];
+            if (!reqEntry2 || reqEntry2.role !== 'player') return;
+            const undoBox = document.getElementById('undoRequestBox');
+            if (!undoBox || !undoBox.classList.contains('active')) {
+                // 无待响应请求：丢弃，不转发
+                return;
+            }
+            hideUndoPrompt();
             if (data.accept) {
                 this.logSys(t('undoAccepted'));
                 undoMove(true);
@@ -5062,10 +5370,8 @@ class NetworkEngine {
                 this._handleConnectionClose(fromPeerId);
                 this.logSys(t('msgPlayerLeftWaiting'));
             } else {
-                // 加入者侧：房主主动离开，走接管流程
-                const e2 = this.connections[fromPeerId];
-                if (e2) delete this.connections[fromPeerId];
-                this._onHostGone();
+                // 加入者侧：房主主动离开，走统一关闭处理（含暂停计时器）+ 接管流程
+                this._handleConnectionClose(fromPeerId);
             }
         } else if (data.type === 'rejoin') {
             // 兼容旧客户端的 rejoin 消息：房主收到后推送 sync（DataChannel 已通的情况下）
@@ -5073,6 +5379,10 @@ class NetworkEngine {
                 // 仅向已知 peer 推送 sync，防止任意人嗅探局面
                 const entry = this.connections[fromPeerId];
                 if (!entry) return;
+                // 玩家重连：先恢复本地计时器，再发同步
+                if (entry.role === 'player' && typeof resumeMoveTimer === 'function' && timerPaused) {
+                    resumeMoveTimer();
+                }
                 this._sendToPeer(fromPeerId, {
                     type: 'sync',
                     board, turn, enPassantTarget,
@@ -5080,7 +5390,8 @@ class NetworkEngine {
                     hostColor: this.myColor,
                     timerMode: timerMode,
                     timerInitialMs: timerInitialMs,
-                    timerIncrementMs: timerIncrementMs
+                    timerIncrementMs: timerIncrementMs,
+                    timer: getTimerSnapshot()
                 });
             }
         } else if (data.type === 'player_left') {
@@ -5105,6 +5416,13 @@ class NetworkEngine {
             if (data.color === 'w' || data.color === 'b') {
                 this._handlePromote(data.color);
             }
+        } else if (data.type === 'timer_state') {
+            // 房主广播计时器状态变化（暂停 / 恢复 / 调整）给所有 peer
+            // 鉴权：仅非 host 接收（host 是计时器的权威来源）
+            if (this.isHost) return;
+            // 结构校验：必须有 timer 字段且为对象
+            if (!data.timer || typeof data.timer !== 'object') return;
+            applyTimerSnapshot(data.timer);
         }
     }
 
@@ -5157,6 +5475,11 @@ class NetworkEngine {
             if (elapsed > 15000 && !this.peerMaybeOffline) {
                 this.peerMaybeOffline = true;
                 this.logSys(t('msgPeerMaybeOffline'));
+                // 注意：此处不再 pauseMoveTimer。
+                // 心跳超时是"软"信号（可能只是网络抖动），不应单方面暂停计时器，
+                // 否则会与本方的 turnStartTime 产生偏差（host 暂停了，client 没暂停）。
+                // 真正的暂停由 DataConnection.on('close') 触发，该事件双方同时收到。
+                // 若确实掉线，close 事件会在数秒内到达，届时双方都会 pauseMoveTimer。
                 updateStatusDisplay();
             }
         }, 3000);
@@ -5207,7 +5530,10 @@ class NetworkEngine {
         }
     }
 
-    sendMove(m) { this.send({ type: 'move', move: m }); }
+    sendMove(m) {
+        // 携带走子后的权威计时器快照，接收方据此同步双方时间，避免掉线/重连后双方时间偏差
+        this.send({ type: 'move', move: m, timer: getTimerSnapshotForMove() });
+    }
     sendChat(text) {
         const sender = this.isSpectator ? t('senderSpectator') : (this.myColor === 'w' ? t('whiteSide') : t('blackSide'));
         this.send({ type: 'chat', sender, text, isSpectator: this.isSpectator });
@@ -5300,7 +5626,7 @@ class NetworkEngine {
 
         // 2. PeerJS：随机 ID，连接到房主的 PeerID（chmr128-<roomCode>）
         this.initPeerJS(null, () => {
-            const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true });
+            const conn = this.peer.connect('chmr128-' + this.roomCode, { reliable: true, serialization: 'json' });
             this._setupJoinerConnection(conn);
             // 注意：不在此处启动 _startRoomHeartbeat，
             // 等 DataConnection 真正 open 后由 _setupJoinerConnection 内的 open 回调启动，
@@ -6332,7 +6658,7 @@ function resetGame(fromRemote = false) {
     if (!isGameOver && isAiTurn()) scheduleAiMove(400);
 
     if (netEngine.isActive() && !fromRemote && netEngine.isHost) {
-        netEngine.send({ type: 'sync', board, turn, enPassantTarget, history: [], timerMode: timerMode, timerInitialMs: timerInitialMs, timerIncrementMs: timerIncrementMs });
+        netEngine.send({ type: 'sync', board, turn, enPassantTarget, history: [], timerMode: timerMode, timerInitialMs: timerInitialMs, timerIncrementMs: timerIncrementMs, timer: getTimerSnapshot() });
     }
 }
 
@@ -6902,6 +7228,8 @@ applyLoadedSettings();  // 从 localStorage 加载持久化设置（计时模式
 resetMoveTimer();  // 根据 applyLoadedSettings 设置的 timerMode 重置计时器（限时模式设置剩余时间）
 // 注意：不在此处 startMoveTimer()，改为第一步走子后才开始计时（见 commitMove / sync 处理）
 updateMoveTimerDisplay();  // 仅显示初始时间，不启动 interval
+// 页面加载后检查是否有可恢复的房间会话，显示"重新加入"入口
+updateResumeSessionVisibility();
 
 // 网络状态徽章定期刷新：每 2s 更新一次，让"重连中"等状态在无事件触发时也能及时反映
 setInterval(() => {
