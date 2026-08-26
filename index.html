@@ -7024,18 +7024,50 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
     // 单步匹配：返回所有符合当前记谱的合法招法（可能有多个同名棋子都能走）
     function getCandidateMoves(token, curTurn, curBoard, curEp) {
         const clean = normNotation(token);
-        let promo = 'Q';
+        // 升变：只有 P 能升变，P 被替换为单个组件（Q/R/B/N）。
+        // PGN 中 =QQ / =KQ / =QN 是"升变后结果棋子的代码"，不是升变选择本身。
+        // 例如 KP 的 P→Q 得 KQ，记法 =KQ，但 promoChoice 应是 'Q' 而非 'K'（首字符）。
+        // 正确做法：对每个升变候选走法，试 4 种 promoChoice，看哪个让 buildNotation 结果匹配 =KQ。
         const pM = token.match(/=([NBRQK]+)/i);
-        if (pM) promo = pM[1][0].toUpperCase();
+        const promoResultCode = pM ? pM[1].toUpperCase() : null;  // 升变后结果代码（如 KQ、QQ）
 
         const allMoves = getAllLegalMoves(curTurn, curBoard, curEp);
         const matched = [];
 
+        // 辅助：给定升变走法 m，试 4 种 promoChoice（Q/R/B/N），
+        // 返回能让"升变后结果代码"匹配 promoResultCode 的 promoChoice 列表。
+        // 若非升变走法或无 promoResultCode，返回 [undefined]（用默认）。
+        const tryPromoChoices = (m) => {
+            if (!promoResultCode) return [undefined];
+            // 判断该走法是否升变（终点在升变行且兵含 P）
+            const piece = curBoard[m.from[0]][m.from[1]];
+            if (!piece || !piece.comps.includes('P')) return [undefined];
+            // 二段走法：mid 或 to 可能在升变行
+            const promoRank = curTurn === 'w' ? 0 : 7;
+            const willPromote = (m.type === 'double')
+                ? (m.mid[0] === promoRank || m.to[0] === promoRank)
+                : (m.to[0] === promoRank);
+            if (!willPromote) return [undefined];
+            // 试 4 种 promoChoice，模拟升变后结果代码
+            const valid = [];
+            for (const pc of ['Q', 'R', 'B', 'N']) {
+                const tb = cloneBoard(curBoard);
+                applyMove(tb, Object.assign({}, m, { promoChoice: pc }));
+                const result = tb[m.to[0]][m.to[1]];
+                if (result) {
+                    const code = pieceCode(result.comps);
+                    if (code === promoResultCode) valid.push(pc);
+                }
+            }
+            return valid.length > 0 ? valid : [undefined];
+        };
+
         // 1. 标准记法匹配
         for (const m of allMoves) {
             if (normNotation(buildNotation(m, curBoard)) === clean) {
-                m.promoChoice = promo;
-                matched.push(m);
+                for (const pc of tryPromoChoices(m)) {
+                    matched.push(Object.assign({}, m, { promoChoice: pc }));
+                }
             }
         }
         if (matched.length > 0) return matched;
@@ -7044,8 +7076,9 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
         for (const m of allMoves) {
             const raw = normNotation(buildNotation(m, curBoard));
             if (raw.startsWith('P') && raw.slice(1) === clean) {
-                m.promoChoice = promo;
-                matched.push(m);
+                for (const pc of tryPromoChoices(m)) {
+                    matched.push(Object.assign({}, m, { promoChoice: pc }));
+                }
             }
         }
         if (matched.length > 0) return matched;
@@ -7056,13 +7089,21 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
             for (const m of allMoves) {
                 if (m.type === 'double' && m.mid) {
                     const mc = (posToName(m.from[0], m.from[1]) + posToName(m.mid[0], m.mid[1]) + posToName(m.to[0], m.to[1])).toLowerCase();
-                    if (mc === coords) { m.promoChoice = promo; matched.push(m); }
+                    if (mc === coords) {
+                        for (const pc of tryPromoChoices(m)) {
+                            matched.push(Object.assign({}, m, { promoChoice: pc }));
+                        }
+                    }
                 }
             }
         } else if (coords.length === 4) {
             for (const m of allMoves) {
                 const mc = (posToName(m.from[0], m.from[1]) + posToName(m.to[0], m.to[1])).toLowerCase();
-                if (mc === coords) { m.promoChoice = promo; matched.push(m); }
+                if (mc === coords) {
+                    for (const pc of tryPromoChoices(m)) {
+                        matched.push(Object.assign({}, m, { promoChoice: pc }));
+                    }
+                }
             }
         }
         return matched;
