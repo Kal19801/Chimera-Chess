@@ -4129,72 +4129,6 @@ function drawMoveArrow() {
 // ============================================================================
 const PIECE_WEIGHTS = { 'P': 100, 'N': 320, 'B': 330, 'R': 500, 'Q': 900, 'K': 20000 };
 
-// 位置加成表 (Piece-Square Tables)
-// 行 = pr (己方视角, 7=己方底线, 0=对方底线), 列 = c (0-11)
-// 值为 centipawn 加成, 正=好位置。基于标准国象理论，适配 12x8 棋盘。
-const PST = {
-  P: [
-    [  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0],
-    [ 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50],
-    [ 10, 10, 15, 20, 25, 25, 25, 25, 20, 15, 10, 10],
-    [  5,  5, 10, 18, 20, 20, 20, 20, 18, 10,  5,  5],
-    [  0,  0,  5, 10, 15, 15, 15, 15, 10,  5,  0,  0],
-    [  0,  0,  0,  5, 10, 10, 10, 10,  5,  0,  0,  0],
-    [  5, 10,  5, -5, -5, 10, 10, -5, -5,  5, 10,  5],
-    [  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0],
-  ],
-  N: [
-    [-50,-40,-30,-30,-30,-30,-30,-30,-30,-30,-40,-50],
-    [-40,-20,  0,  5,  5,  5,  5,  5,  5,  0,-20,-40],
-    [-30,  0, 10, 15, 15, 15, 15, 15, 15, 10,  0,-30],
-    [-30,  5, 15, 20, 25, 25, 25, 20, 20, 15,  5,-30],
-    [-30,  5, 15, 20, 25, 30, 30, 25, 20, 15,  5,-30],
-    [-30,  0, 10, 15, 20, 25, 25, 20, 15, 10,  0,-30],
-    [-40,-20,  0,  5,  5,  5,  5,  5,  5,  0,-20,-40],
-    [-50,-40,-30,-30,-30,-30,-30,-30,-30,-30,-40,-50],
-  ],
-  B: [
-    [-20,-10,-10,-10,-10,-10,-10,-10,-10,-10,-10,-20],
-    [-10,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,-10],
-    [-10,  0, 10, 10, 10, 10, 10, 10, 10, 10,  0,-10],
-    [-10,  5, 10, 10, 15, 15, 15, 15, 10, 10,  5,-10],
-    [-10,  0, 10, 10, 15, 15, 15, 15, 10, 10,  0,-10],
-    [-10,  0,  5, 10, 10, 10, 10, 10, 10,  5,  0,-10],
-    [-10,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,-10],
-    [-20,-10,-10,-10,-10,-10,-10,-10,-10,-10,-10,-20],
-  ],
-  R: [
-    [  0,  0,  0,  5,  5,  5,  5,  5,  5,  0,  0,  0],
-    [  5, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,  5],
-    [ -5,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, -5],
-    [ -5,  0,  0,  5,  5,  5,  5,  5,  5,  0,  0, -5],
-    [ -5,  0,  0,  5,  5,  5,  5,  5,  5,  0,  0, -5],
-    [ -5,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, -5],
-    [ -5,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0, -5],
-    [  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0],
-  ],
-  Q: [
-    [-20,-10,-10, -5, -5,-10,-10, -5, -5,-10,-10,-20],
-    [-10,  0,  5,  0,  0,  0,  0,  0,  0,  5,  0,-10],
-    [-10,  5,  5,  5,  5,  5,  5,  5,  5,  5,  5,-10],
-    [  0,  0,  5,  5,  5,  5,  5,  5,  5,  5,  0,  0],
-    [ -5,  0,  5,  5,  5,  5,  5,  5,  5,  5,  0, -5],
-    [-10,  0,  0,  5,  5,  5,  5,  5,  5,  0,  0,-10],
-    [-10, -5,  0,  0,  0,  0,  0,  0,  0,  0, -5,-10],
-    [-20,-10,-10, -5, -5,-10,-10, -5, -5,-10,-10,-20],
-  ],
-  K: [
-    [-30,-40,-40,-50,-50,-50,-50,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-50,-50,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-50,-50,-50,-50,-40,-40,-30],
-    [-30,-40,-40,-50,-50,-50,-50,-50,-50,-40,-40,-30],
-    [-20,-30,-30,-40,-40,-40,-40,-40,-40,-30,-30,-20],
-    [-10,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-10],
-    [ 20, 30, 10,  0,  0,  0,  0,  0,  0, 10, 30, 20],
-    [ 20, 30, 10,  0,  0,  0,  0,  0,  0, 10, 30, 20],
-  ],
-};
-
 function evaluateBoard(b, aiColor) {
     const wRoyal = hasRoyalUnit('w', b);
     const bRoyal = hasRoyalUnit('b', b);
@@ -4210,7 +4144,8 @@ function evaluateBoard(b, aiColor) {
             const pr = p.color === 'w' ? r : 7 - r;
             for (const comp of p.comps) {
                 val += PIECE_WEIGHTS[comp];
-                if (PST[comp]) val += PST[comp][pr][c];
+                if (comp === 'P') val += (7 - pr) * 8 + (c >= 4 && c <= 7 ? 10 : 0);
+                else if (comp === 'N') val += Math.round((3.5 - Math.abs(r - 3.5) + 5.5 - Math.abs(c - 5.5)) * 4);
             }
             if (p.comps.length > 1) val += 45;
             if (p.comps.includes('Q') && p.comps.includes('N')) val += 110;
@@ -4221,17 +4156,6 @@ function evaluateBoard(b, aiColor) {
     return aiColor === 'w' ? score : -score;
 }
 
-// 走法排序评分：用于 alpha-beta 剪枝前置好的走法（吃子/晋升/易位优先）
-// 不影响最终选出的最优解，只影响搜索效率
-function moveOrderScore(m) {
-    let s = 0;
-    if (m.isCapture || m.step1Capture || m.step2Capture) s += 1000;
-    if (m.isFusion || m.step1Fusion || m.step2Fusion) s += 500;
-    if (m.promoted) s += 800;
-    if (m.type === 'castle') s += 100;
-    return s;
-}
-
 function minimax(b, depth, alpha, beta, isMax, aiColor, curTurn, ep) {
     if (depth === 0 || !hasRoyalUnit('w', b) || !hasRoyalUnit('b', b)) return evaluateBoard(b, aiColor);
 
@@ -4240,10 +4164,6 @@ function minimax(b, depth, alpha, beta, isMax, aiColor, curTurn, ep) {
         if (isKingInCheck(curTurn, b)) return isMax ? -80000 : 80000;
         return 0;
     }
-
-    // 移动排序：把吃子/晋升等"看起来更好"的走法放在前面，让 alpha-beta 更早剪枝
-    // 不改变走法集合，只改变遍历顺序
-    moves.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
 
     const nextTurn = curTurn === 'w' ? 'b' : 'w';
     if (isMax) {
@@ -4312,25 +4232,17 @@ function triggerAiMove(expectedColor) {
                     const vb = cloneBoard(board);
                     applyMove(vb, m);
                     let score = evaluateBoard(vb, turn) + (Math.random() * 12 - 6);
-                    if (m.isCapture || m.step1Capture || m.step2Capture) score += 30;
-                    if (m.isFusion) score += 40;
+                    if (m.isCapture || m.step1Capture || m.step2Capture) score += 35;
+                    if (m.isFusion) score += 35;
                     if (score > bestScore) { bestScore = score; best = m; }
                 }
             } else {
-                // 大师 AI：minimax 深度从 1 提升到 2（共 3 步前瞻：我→对手→我），
-                // 顶层走法也按 moveOrderScore 排序，使 alpha-beta 更早剪枝、性能可控。
-                // 顶层调用前 alpha = -Inf, beta = +Inf，因此第一手不会被剪枝，
-                // 后续走法通过 alpha-beta 收窄窗口、配合 move ordering 高效剪枝。
-                const sortedLegal = legal.slice().sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
                 let bestScore = -Infinity;
-                let alpha = -Infinity, beta = Infinity;
-                for (const m of sortedLegal) {
+                for (const m of legal) {
                     const vb = cloneBoard(board);
                     const nextEp = applyMove(vb, m);
-                    // 深度 2（含本步共 3-ply），加 0-2cp 随机扰动避免完全确定性
-                    const score = minimax(vb, 2, alpha, beta, false, turn, enemyColor, nextEp) + Math.random() * 2;
+                    const score = minimax(vb, 1, -Infinity, Infinity, false, turn, enemyColor, nextEp) + Math.random() * 2;
                     if (score > bestScore) { bestScore = score; best = m; }
-                    if (score > alpha) alpha = score;
                 }
             }
         }
