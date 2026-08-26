@@ -1004,14 +1004,18 @@
         align-items: center;
     }
 
-    /* 升变弹窗 */
+    /* 升变弹窗 - 固定居中 */
     .promo-overlay {
         display: none;
-        position: absolute;
+        position: absolute; /* 如果父容器是棋盘，保在棋盘内部居中；若想相对于全屏居中可改为 fixed */
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%); /* 配合 top/left 实现绝对居中 */
         z-index: 60;
         background: var(--modal-overlay);
         border-radius: 3px;
         padding: 4px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.3); /* 建议加上阴影，居中时更明显 */
     }
     .promo-overlay.active { display: flex; gap: 4px; }
     .promo-btn {
@@ -3674,10 +3678,6 @@ function showPromoDialog(m, color, destR, destC, onChoose) {
         overlay.appendChild(btn);
     });
     const frameRect = document.getElementById('boardFrame').getBoundingClientRect();
-    const sqW = frameRect.width / 12;
-    const sqH = frameRect.height / 8;
-    overlay.style.left = (destC * sqW) + 'px';
-    overlay.style.top = destR === 0 ? (destR * sqH) + 'px' : ((destR - 3) * sqH) + 'px';
     overlay.classList.add('active');
 }
 
