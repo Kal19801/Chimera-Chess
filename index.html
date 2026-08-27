@@ -3923,14 +3923,9 @@ function onSquareClick(r, c) {
                         }
                         return;
                     }
-                    if (matched.some(m => wouldPromote(m))) {
-                        const anyPromo = matched.find(m => wouldPromote(m));
-                        showPromoDialog(anyPromo, turn, anyPromo.to[0], anyPromo.to[1], m => {
-                            matched.forEach(x => x.promoChoice = m.promoChoice);
-                            startStep1Phase(selectedSq[0], selectedSq[1], r, c, matched);
-                        });
-                        return;
-                    }
+                    // 中继格不在升变行时不预先弹升变窗：即使部分二段续走最终可达升变行，
+                    // 也延迟到 handleStep2Click/tryStay 实际选择该续走时再询问（其中的 wouldPromote
+                    // 分支会弹窗），避免"途经二段行动格即被询问升变、实际却未升变"的误导
                 }
 
                 // 非兵棋子（如 KQ、QN、RB 等）直接进入二段动能第一步
