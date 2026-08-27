@@ -3022,14 +3022,43 @@ function hasAnyLegalMove(color, b, ep = enPassantTarget) {
 function posToName(r, c) { return String.fromCharCode(97 + c) + (8 - r); }
 function pieceCode(comps) { return comps.slice().sort((a, b) => VALUES[b] - VALUES[a]).join(''); }
 
-function buildNotation(m, before) {
+function buildNotation(m, before, allLegal) {
     if (m.type === 'castle') return m.to[1] > m.from[1] ? 'O-O' : 'O-O-O';
     const p = before[m.from[0]][m.from[1]];
     const code = pieceCode(p.comps);
     if (m.type === 'single' || m.type === 'double_end_here' || m.type === 'en_passant') {
         const link = m.isFusion ? '+' : (m.isCapture ? 'x' : '');
         const epSuffix = m.type === 'en_passant' ? ' e.p.' : '';
-        return code + (m.isCapture && p.comps.includes('P') && p.comps.length === 1 ? posToName(m.from[0], m.from[1])[0] : '') + link + posToName(m.to[0], m.to[1]) + epSuffix;
+        const fromName = posToName(m.from[0], m.from[1]);
+        const pawnFile = !!(m.isCapture && p.comps.includes('P') && p.comps.length === 1);
+        // 消歧义（对齐 FIDE 标准 SAN）：仅当同型同伴的合法着法可达同格、且符号语义（x/+/无）相同时才需要；
+        // 被钉死的同伴因着法不合法不会触发消歧。顺序：文件 → 行号 → 文件+行号
+        const legal = allLegal || getAllLegalMoves(p.color, before);
+        const peers = legal.filter(o => {
+            if (o.type !== 'single' && o.type !== 'double_end_here' && o.type !== 'en_passant') return false;
+            if ((o.type === 'en_passant') !== (m.type === 'en_passant')) return false;
+            if (o.to[0] !== m.to[0] || o.to[1] !== m.to[1]) return false;
+            if (o.from[0] === m.from[0] && o.from[1] === m.from[1]) return false;
+            const op = before[o.from[0]][o.from[1]];
+            if (!op || pieceCode(op.comps) !== code) return false;
+            const olink = o.isFusion ? '+' : (o.isCapture ? 'x' : '');
+            return olink === link;
+        });
+        let dis = '';
+        if (peers.length) {
+            const fUniq = peers.every(o => o.from[1] !== m.from[1]);
+            const rUniq = peers.every(o => o.from[0] !== m.from[0]);
+            if (pawnFile) {
+                dis = fUniq ? '' : fromName[1]; // 纯兵吃子文件字母已强制存在，仅同列冲突时补行号
+            } else if (fUniq) {
+                dis = fromName[0];
+            } else if (rUniq) {
+                dis = fromName[1];
+            } else {
+                dis = fromName;
+            }
+        }
+        return code + (pawnFile ? fromName[0] : '') + dis + link + posToName(m.to[0], m.to[1]) + epSuffix;
     }
     const l1 = m.step1Fusion ? '+' : (m.step1Capture ? 'x' : '');
     const l2 = m.step2Fusion ? '+' : (m.step2Capture ? 'x' : '');
@@ -3250,7 +3279,8 @@ function commitMove(m, callback) {
     runMoveAnimation(m, movingPiece, () => {
         enPassantTarget = applyMove(board, m);
 
-        let notation = buildNotation(m, boardBefore);
+        // 传入走子前局面的完整合法着法表（含走前过路兵权），供标准消歧义判断同伴可达性
+        let notation = buildNotation(m, boardBefore, getAllLegalMoves(turnBefore, boardBefore, epBefore));
         if (m.promoted) notation += '=' + pieceCode(board[m.to[0]][m.to[1]].comps);
 
         lastMove = { from: m.from.slice(), mid: m.mid ? m.mid.slice() : null, to: m.to.slice() };
@@ -7415,14 +7445,14 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
         // 2. 标准全记法精确匹配
         for (const m of allMoves) {
-            const fullN = normNotation(buildNotation(m, curBoard));
+            const fullN = normNotation(buildNotation(m, curBoard, allMoves));
             if (fullN === clean) rawMatched.push(m);
         }
 
         // 3. 兵省略前缀匹配（如 e4 代替 Pe4）
         if (rawMatched.length === 0) {
             for (const m of allMoves) {
-                const fullN = normNotation(buildNotation(m, curBoard));
+                const fullN = normNotation(buildNotation(m, curBoard, allMoves));
                 if (fullN.startsWith('P') && fullN.slice(1) === clean) rawMatched.push(m);
             }
         }
@@ -7432,8 +7462,12 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
             const mPiece = clean.match(/^([PNBRQK]+)(\+?|x?)([a-l]?[1-8]?)(x?|\+?)([a-l][1-8])$/);
             if (mPiece) {
                 const pCode = mPiece[1];
+                const sep1 = mPiece[2] || '', sep2 = mPiece[4] || '';
                 const fromHint = mPiece[3] || '';
                 const destName = mPiece[5];
+                // 符号严格校验（与 buildNotation 同一套语义）：x ⇔ 吃子、+ ⇔ 融合、无符号 ⇔ 安静着法。
+                // 由此 Rxh7 与 Rh7、N+e2 与 Ne2 不再可互换
+                const tokLink = (sep1 === 'x' || sep2 === 'x') ? 'x' : ((sep1 === '+' || sep2 === '+') ? '+' : '');
 
                 for (const m of allMoves) {
                     const p = curBoard[m.from[0]][m.from[1]];
@@ -7442,6 +7476,9 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
                     const destSq = posToName(m.to[0], m.to[1]);
                     if (destSq !== destName) continue;
+
+                    const mLink = m.isFusion ? '+' : (m.isCapture ? 'x' : '');
+                    if (mLink !== tokLink) continue;
 
                     if (fromHint) {
                         const fromSq = posToName(m.from[0], m.from[1]);
@@ -7540,7 +7577,7 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
         let prev; do { prev = text; text = text.replace(/\([^()]*\)/g, ' '); } while (text !== prev);
         const tokens = text.replace(/\[[^\]]*\]/g, ' ').replace(/\{[^}]*\}/g, ' ').replace(/;[^\r\n]*/g, ' ')
-            .replace(/\$\d+/g, ' ').replace(/\b[eE]\.?[pP]\.?\b/g, ' ').replace(/\d+\s*\.+/g, ' ')
+            .replace(/\$\d+/g, ' ').replace(/\b[eE]\.[pP]\.?|\b[eE][pP]\b/g, ' ').replace(/\d+\s*\.+/g, ' ')
             .replace(/\.{2,}/g, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
             .split(' ').filter(s => s && s !== '*' && !s.match(/^(1-0|0-1|½-½|1\/2-1\/2)$/));
 
@@ -7557,7 +7594,8 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
             const bB = cloneBoard(board), tB = turn, epB = enPassantTarget;
             enPassantTarget = applyMove(board, m);
-            let n = buildNotation(m, bB);
+            // 与 commitMove 同口径：用走子前局面的合法着法表重建标准消歧义记谱
+            let n = buildNotation(m, bB, getAllLegalMoves(tB, bB, epB));
             if (m.promoted) n += '=' + pieceCode(board[m.to[0]][m.to[1]].comps);
             lastMove = { from: m.from.slice(), mid: m.mid ? m.mid.slice() : null, to: m.to.slice() };
             if (m.type === 'castle' && m.rookFrom && m.rookTo) {
