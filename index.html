@@ -2617,6 +2617,7 @@ let positionCounts = {};
 let aiTimer = null;
 let aiThinking = false;
 let isAnimating = false;
+let gameGen = 0;
 // 计时器：记录双方累计用时（ms）+ 当前回合开始时间戳
 let whiteTimeMs = 0;      // 白方累计用时
 let blackTimeMs = 0;      // 黑方累计用时
@@ -2943,7 +2944,7 @@ function applyMove(b, m) {
         const r2 = executeSingleStep(b, m.mid[0], m.mid[1], m.to[0], m.to[1], m.step2Fusion, m.step2Type, m.step2CapturePos, m.step2RookFrom, m.step2RookTo, m.promoChoice);
         m.promoted = r1.promoted || r2.promoted;
     } else {
-        const res = executeSingleStep(b, fr, fc, m.to[0], m.to[1], m.isFusion, m.type, m.capturePos, m.rookFrom, m.rookTo, m.promoChoice);
+        const res = executeSingleStep(b, fr, fc, m.to[0], m.to[1], m.isFusion, m.step1Type || m.type, m.capturePos, m.rookFrom, m.rookTo, m.promoChoice);
         m.promoted = res.promoted;
         if (m.isDoublePawn) {
             nextEp = { r: (fr + m.to[0]) / 2, c: fc, pawnPos: [m.to[0], m.to[1]] };
@@ -2978,7 +2979,8 @@ function getLegalMovesForPiece(r, c, color, b, ep = enPassantTarget) {
             if (!isKingInCheck(color, vm)) {
                 legal.push({
                     type: 'double_end_here', from: [r, c], to: [m.r, m.c],
-                    isCapture: m.isCapture, isFusion: m.isFusion, isDoublePawn: m.isDoublePawn
+                    isCapture: m.isCapture, isFusion: m.isFusion, isDoublePawn: m.isDoublePawn,
+                    step1Type: m.type, capturePos: m.capturePos
                 });
             }
             const movedPiece = vm[m.r][m.c];
@@ -3022,88 +3024,26 @@ function hasAnyLegalMove(color, b, ep = enPassantTarget) {
 function posToName(r, c) { return String.fromCharCode(97 + c) + (8 - r); }
 function pieceCode(comps) { return comps.slice().sort((a, b) => VALUES[b] - VALUES[a]).join(''); }
 
-function buildNotation(m, before, allLegal) {
+function buildNotation(m, before) {
     if (m.type === 'castle') return m.to[1] > m.from[1] ? 'O-O' : 'O-O-O';
     const p = before[m.from[0]][m.from[1]];
     const code = pieceCode(p.comps);
     if (m.type === 'single' || m.type === 'double_end_here' || m.type === 'en_passant') {
         const link = m.isFusion ? '+' : (m.isCapture ? 'x' : '');
-        const epSuffix = m.type === 'en_passant' ? ' e.p.' : '';
-        const fromName = posToName(m.from[0], m.from[1]);
-        const pawnFile = !!(m.isCapture && p.comps.includes('P') && p.comps.length === 1);
-        // 消歧义（对齐 FIDE 标准 SAN）：仅当同型同伴的合法着法可达同格、且符号语义（x/+/无）相同时才需要；
-        // 被钉死的同伴因着法不合法不会触发消歧。顺序：文件 → 行号 → 文件+行号
-        const legal = allLegal || getAllLegalMoves(p.color, before);
-        const peers = legal.filter(o => {
-            if (o.type !== 'single' && o.type !== 'double_end_here' && o.type !== 'en_passant') return false;
-            if ((o.type === 'en_passant') !== (m.type === 'en_passant')) return false;
-            if (o.to[0] !== m.to[0] || o.to[1] !== m.to[1]) return false;
-            if (o.from[0] === m.from[0] && o.from[1] === m.from[1]) return false;
-            const op = before[o.from[0]][o.from[1]];
-            if (!op || pieceCode(op.comps) !== code) return false;
-            const olink = o.isFusion ? '+' : (o.isCapture ? 'x' : '');
-            return olink === link;
-        });
-        let dis = '';
-        if (peers.length) {
-            const fUniq = peers.every(o => o.from[1] !== m.from[1]);
-            const rUniq = peers.every(o => o.from[0] !== m.from[0]);
-            if (pawnFile) {
-                dis = fUniq ? '' : fromName[1]; // 纯兵吃子文件字母已强制存在，仅同列冲突时补行号
-            } else if (fUniq) {
-                dis = fromName[0];
-            } else if (rUniq) {
-                dis = fromName[1];
-            } else {
-                dis = fromName;
-            }
-        }
-        return code + (pawnFile ? fromName[0] : '') + dis + link + posToName(m.to[0], m.to[1]) + epSuffix;
+        const epSuffix = (m.type === 'en_passant' || m.step1Type === 'en_passant') ? ' e.p.' : '';
+        return code + (m.isCapture && p.comps.includes('P') && p.comps.length === 1 ? posToName(m.from[0], m.from[1])[0] : '') + link + posToName(m.to[0], m.to[1]) + epSuffix;
     }
     const l1 = m.step1Fusion ? '+' : (m.step1Capture ? 'x' : '');
     const l2 = m.step2Fusion ? '+' : (m.step2Capture ? 'x' : '');
     return code + posToName(m.from[0], m.from[1]) + l1 + posToName(m.mid[0], m.mid[1]) + l2 + posToName(m.to[0], m.to[1]);
 }
 
-function positionKey(b, t, ep) {
-    // 局面同一性（对齐国象标准 9.2）：棋子布局 + 行棋方 + 未移动标记（易位权/兵首步权）+ 可实际发生的过路兵权
-    // 能力不同（如王/车移动过导致不可再易位）则视为不同局面，避免误判和棋
-    const rows = b.map(row => row.map(cell => {
-        if (!cell) return '.';
-        let tok = cell.color + cell.comps.slice().sort().join('');
-        // 仅标记易位权（K/R）与兵首步权（P）相关成分：其余棋子的 hasMoved 不影响任何可行着法，
-        // 按标准规则“可行着法相同即同一局面”，不应过度区分
-        if (!cell.hasMoved && cell.comps.some(x => x === 'K' || x === 'R' || x === 'P')) tok += '*';
-        return tok;
-    }).join(''));
-    let s = rows.join('/') + ' ' + t;
-    if (ep && epCapturable(b, t, ep)) s += ' ep@' + ep.r + ',' + ep.c;
-    return s;
+function positionKey(b, t) {
+    return b.map(row => row.map(cell => cell ? cell.color + cell.comps.slice().sort().join('') : '.').join('')).join('/') + ' ' + t;
 }
-function epCapturable(b, t, ep) {
-    // 仅当行棋方确有兵可吃过路兵时，过路兵权才影响局面同一性（对齐 9.2.3 的“可发生”口径；漏判方向安全）
-    if (!ep || typeof ep.r !== 'number' || typeof ep.c !== 'number') return false;
-    const rr = t === 'w' ? ep.r + 1 : ep.r - 1; // 吃方兵所在行（白兵在下、黑兵在上）
-    if (rr < 0 || rr > 7) return false;
-    for (const dc of [-1, 1]) {
-        const cc = ep.c + dc;
-        if (cc < 0 || cc > 11) continue;
-        const q = b[rr][cc];
-        if (q && q.color === t && q.comps.includes('P')) return true;
-    }
-    return false;
-}
-function bumpPosition(b = board, t = turn, ep = enPassantTarget) {
-    const k = positionKey(b, t, ep);
+function bumpPosition() {
+    const k = positionKey(board, turn);
     positionCounts[k] = (positionCounts[k] || 0) + 1;
-}
-function rebuildPositionCounts() {
-    // 从历史记录重建计数：每条记录即“走子前局面”（自带行棋方与过路兵权），再补上当前局面
-    positionCounts = {};
-    for (const h of gameStateHistory) {
-        if (h.board && h.turn) bumpPosition(h.board, h.turn, h.enPassantTarget || null);
-    }
-    bumpPosition();
 }
 function bareKings() {
     for (let r = 0; r < 8; r++)
@@ -3145,6 +3085,7 @@ function animateSegment(pieceEl, fromRect, toRect, duration, callback) {
 
 function runMoveAnimation(m, piece, onComplete) {
     if (!piece) { onComplete(); return; }
+    const animGen = gameGen;
     isAnimating = true;
 
     const boardFrame = document.getElementById('boardFrame');
@@ -3218,6 +3159,7 @@ function runMoveAnimation(m, piece, onComplete) {
                 animateSegment(flying, midRect, toRect, 200, () => {
                     flying.remove();
                     isAnimating = false;
+                    if (animGen !== gameGen) return;
                     onComplete();
                 });
             }, 40);
@@ -3229,6 +3171,7 @@ function runMoveAnimation(m, piece, onComplete) {
         animateSegment(flying, fromRect, toRect, 200, () => {
             flying.remove();
             isAnimating = false;
+            if (animGen !== gameGen) return;
             onComplete();
         });
     }
@@ -3279,8 +3222,7 @@ function commitMove(m, callback) {
     runMoveAnimation(m, movingPiece, () => {
         enPassantTarget = applyMove(board, m);
 
-        // 传入走子前局面的完整合法着法表（含走前过路兵权），供标准消歧义判断同伴可达性
-        let notation = buildNotation(m, boardBefore, getAllLegalMoves(turnBefore, boardBefore, epBefore));
+        let notation = buildNotation(m, boardBefore);
         if (m.promoted) notation += '=' + pieceCode(board[m.to[0]][m.to[1]].comps);
 
         lastMove = { from: m.from.slice(), mid: m.mid ? m.mid.slice() : null, to: m.to.slice() };
@@ -3289,8 +3231,6 @@ function commitMove(m, callback) {
             lastMove.rookTo = m.rookTo.slice();
         }
         gameStateHistory.push({ board: boardBefore, turn: turnBefore, enPassantTarget: epBefore, notation, lastMove });
-        // 计数“走子后”的真实局面：行棋方已换为对手（finishTurn 稍后才翻转 turn，此处显式传入）
-        bumpPosition(board, turnBefore === 'w' ? 'b' : 'w', enPassantTarget);
         rebuildLog();
 
         const enemyColor = turnBefore === 'w' ? 'b' : 'w';
@@ -3359,6 +3299,7 @@ function finishTurn() {
     }
 
     turn = turn === 'w' ? 'b' : 'w';
+    bumpPosition();
     turnStartTime = Date.now();  // 新回合开始计时
     // 若计时器处于暂停状态（对手掉线），同步 pauseStartTime 为新回合开始时刻，
     // 否则后续 resumeMoveTimer 会用旧的 pauseStartTime 平移 turnStartTime，导致新回合被错误地"提前计时"
@@ -3660,7 +3601,7 @@ function checkEndConditions(justMoved) {
         render();
         return;
     }
-    if (positionCounts[positionKey(board, turn, enPassantTarget)] >= 3) {
+    if (positionCounts[positionKey(board, turn)] >= 3) {
         isGameOver = true;
         stopMoveTimer();
         updateStatus(t('drawRepetition'), 'draw');
@@ -3779,11 +3720,12 @@ function previewHistory(idx) {
     }
     previewState.active = true;
     previewState.idx = idx;
-    // 应用历史快照
+    // 应用历史快照（展示第 idx 步走完后的棋盘，与 rec.lastMove 高亮对应）
     const rec = gameStateHistory[idx];
-    board = cloneBoard(rec.board);
-    turn = rec.turn;
-    enPassantTarget = rec.enPassantTarget || null;
+    const nextRec = (idx + 1 < gameStateHistory.length) ? gameStateHistory[idx + 1] : null;
+    board = cloneBoard(nextRec ? nextRec.board : previewState.savedBoard);
+    turn = nextRec ? nextRec.turn : previewState.savedTurn;
+    enPassantTarget = nextRec ? (nextRec.enPassantTarget || null) : previewState.savedEp;
     lastMove = rec.lastMove || null;
     selectedSq = null;
     currentLegalMoves = [];
@@ -3890,9 +3832,6 @@ function onSquareClick(r, c) {
         }
         const matched = currentLegalMoves.filter(m => {
             if (m.type === 'double') return m.mid[0] === r && m.mid[1] === c;
-            // 王车易位：点目标格或点参与易位的高亮车均可触发（车本身不发起易位，仅作为易位的一部分被点击）
-            if (m.type === 'castle' && m.rookFrom)
-                return (m.to[0] === r && m.to[1] === c) || (m.rookFrom[0] === r && m.rookFrom[1] === c);
             return m.to[0] === r && m.to[1] === c;
         });
 
@@ -3915,7 +3854,8 @@ function onSquareClick(r, c) {
                 if (hasPawn) {
                     const anyMidPromo = matched.some(m => m.type === 'double' && m.mid[0] === promoRank);
                     if (anyMidPromo) {
-                        const endHere = matched.find(m => m.type === 'double_end_here');
+                        const stayList = matched.filter(m => m.type === 'double_end_here');
+                        const endHere = stayList.find(m => m.step1Type === 'en_passant') || stayList[0];
                         if (endHere) {
                             showPromoDialog(endHere, turn, endHere.to[0], endHere.to[1], m => {
                                 commitMove(m, finishTurn);
@@ -3923,9 +3863,6 @@ function onSquareClick(r, c) {
                         }
                         return;
                     }
-                    // 中继格不在升变行时不预先弹升变窗：即使部分二段续走最终可达升变行，
-                    // 也延迟到 handleStep2Click/tryStay 实际选择该续走时再询问（其中的 wouldPromote
-                    // 分支会弹窗），避免"途经二段行动格即被询问升变、实际却未升变"的误导
                 }
 
                 // 非兵棋子（如 KQ、QN、RB 等）直接进入二段动能第一步
@@ -3952,7 +3889,7 @@ function onSquareClick(r, c) {
 
 function startStep1Phase(fr, fc, mr, mc, candidates) {
     step1State = { from: [fr, fc], mid: [mr, mc], savedBoard: cloneBoard(board), candidates };
-    const firstMove = candidates[0];
+    const firstMove = candidates.find(x => (x.step1Type || x.type) !== 'en_passant') || candidates[0];
     executeSingleStep(board, fr, fc, mr, mc, firstMove.step1Fusion || firstMove.isFusion, firstMove.step1Type || firstMove.type, firstMove.step1CapturePos || firstMove.capturePos, firstMove.step1RookFrom || firstMove.rookFrom, firstMove.step1RookTo || firstMove.rookTo, firstMove.promoChoice);
     sfx.step1();
     document.getElementById('btnStay').style.display = candidates.some(m => m.type === 'double_end_here') ? 'inline-block' : 'none';
@@ -3971,9 +3908,12 @@ function cancelStep1() {
     render();
 }
 
-function tryStay() {
+function tryStay(preferEnPassant = false) {
     if (!step1State) return;
-    const m = step1State.candidates.find(x => x.type === 'double_end_here');
+    const stayMoves = step1State.candidates.filter(x => x.type === 'double_end_here');
+    const m = (preferEnPassant === true
+        ? stayMoves.find(x => x.step1Type === 'en_passant')
+        : stayMoves.find(x => x.step1Type !== 'en_passant')) || stayMoves[0];
     if (!m) return;
     board = cloneBoard(step1State.savedBoard);
     if (wouldPromote(m) && !m.promoChoice) {
@@ -3983,9 +3923,10 @@ function tryStay() {
 
 function handleStep2Click(r, c) {
     const [mr, mc] = step1State.mid;
-    if (r === mr && c === mc) { tryStay(); return; }
+    if (r === mr && c === mc) { tryStay(true); return; }
 
-    const m = step1State.candidates.find(x => x.type === 'double' && x.to[0] === r && x.to[1] === c);
+    const step2Moves = step1State.candidates.filter(x => x.type === 'double' && x.to[0] === r && x.to[1] === c);
+    const m = step2Moves.find(x => x.step1Type === 'en_passant') || step2Moves[0];
     if (!m) {
         // 关键修复：在动能二段第一步已落子、等待第二段落点时，若点击了非法目标格，
         // 应当先撤销二段第一步回到原始局面，再按"普通点击"语义处理：
@@ -4095,26 +4036,34 @@ function updateCaptured() {
         // 否则用当前 board
         const afterBoard = (i + 1 < gameStateHistory.length) ? gameStateHistory[i + 1].board : board;
         const afterCounts = countComponents(afterBoard);
+        // 若该步发生升变，先把升变消耗的 P 转换为对应的升变成分，避免把升变当成被吃子
+        if (/=/.test(gameStateHistory[i].notation || '')) {
+            const mc = gameStateHistory[i].turn;
+            if ((prevCounts[mc]['P'] || 0) > (afterCounts[mc]['P'] || 0)) {
+                prevCounts[mc]['P'] -= 1;
+                for (const pc of ['Q', 'R', 'B', 'N']) {
+                    if ((afterCounts[mc][pc] || 0) > (prevCounts[mc][pc] || 0)) {
+                        prevCounts[mc][pc] = (prevCounts[mc][pc] || 0) + 1;
+                        break;
+                    }
+                }
+            }
+        }
         // 比较 prevCounts（第 i 步走前）与 afterCounts（第 i 步走后）
         for (const comp of ['P', 'N', 'B', 'R', 'Q']) {
             const lostB = (prevCounts.b[comp] || 0) - (afterCounts.b[comp] || 0);
             const lostW = (prevCounts.w[comp] || 0) - (afterCounts.w[comp] || 0);
-            if (lostB > 0) capturedByWhite.push({ comp, moveIdx: i });
-            if (lostW > 0) capturedByBlack.push({ comp, moveIdx: i });
+            for (let k = 0; k < lostB; k++) capturedByWhite.push({ comp, moveIdx: i });
+            for (let k = 0; k < lostW; k++) capturedByBlack.push({ comp, moveIdx: i });
         }
         prevCounts = afterCounts;
     }
     // 渲染：按价值降序排列被吃棋子
     capturedByWhite.sort((a, b) => VALUES[b.comp] - VALUES[a.comp]);
     capturedByBlack.sort((a, b) => VALUES[b.comp] - VALUES[a.comp]);
-    // 计算总价值（仅统计当前仍被吃的，避免融合/升变干扰）
-    let whiteValue = 0, blackValue = 0;
-    for (const comp of ['P', 'N', 'B', 'R', 'Q']) {
-        const lostB = (INITIAL_COMPONENTS.b[comp] || 0) - (current.b[comp] || 0);
-        const lostW = (INITIAL_COMPONENTS.w[comp] || 0) - (current.w[comp] || 0);
-        whiteValue += lostB * VALUES[comp];
-        blackValue += lostW * VALUES[comp];
-    }
+    // 直接按实际被吃棋子列表汇总价值，避免升变导致分差倒扣
+    const whiteValue = capturedByWhite.reduce((s, x) => s + VALUES[x.comp], 0);
+    const blackValue = capturedByBlack.reduce((s, x) => s + VALUES[x.comp], 0);
     renderCapturedList('capturedByWhite', capturedByWhite, 'b');
     renderCapturedList('capturedByBlack', capturedByBlack, 'w');
     // 价值差
@@ -5495,11 +5444,31 @@ class NetworkEngine {
             // 恢复最后一步走法高亮
             lastMove = data.lastMove || null;
             // 恢复局面计数（用于和棋判定）
-            // 优先使用房主权威的 positionCounts；无则从历史重建（每条记录即走子前局面，含行棋方与过路兵权）
+            // 优先使用房主权威的 positionCounts，避免从历史重建时因 turn 时序差异导致误判和棋（Bug 5 修复）
             if (data.positionCounts && typeof data.positionCounts === 'object' && Object.keys(data.positionCounts).length > 0) {
                 positionCounts = data.positionCounts;
             } else {
-                rebuildPositionCounts();
+                // 回退：从历史记录重建（兼容未发送 positionCounts 的旧版房主）
+                // 注意：gameStateHistory[i].board 存储的是第 i 步走子前的棋盘，
+                // 而 bumpPosition 原始调用时 board 已是走子后状态、turn 尚未轮换，
+                // 因此第 i 步走子后的局面 = gameStateHistory[i+1].board（若存在）或当前 board
+                positionCounts = {};
+                for (let i = 0; i < gameStateHistory.length; i++) {
+                    const h = gameStateHistory[i];
+                    if (h.board && h.turn) {
+                        const postBoard = (i + 1 < gameStateHistory.length) ? gameStateHistory[i + 1].board : board;
+                        const k = positionKey(postBoard, h.turn);
+                        positionCounts[k] = (positionCounts[k] || 0) + 1;
+                    }
+                }
+                // 初始局面（游戏开始时 initBoard 后 bumpPosition 的那次计数）
+                if (gameStateHistory.length > 0) {
+                    const h0 = gameStateHistory[0];
+                    const k0 = positionKey(h0.board, h0.turn);
+                    positionCounts[k0] = (positionCounts[k0] || 0) + 1;
+                } else {
+                    bumpPosition();
+                }
             }
             if (!this.isHost && !this.isSpectator) {
                 // 校验 hostColor 合法性，防止 null / undefined 导致默认变白
@@ -5961,10 +5930,6 @@ class NetworkEngine {
             saveRoomSession();
             updateStatusDisplay();
         });
-
-        // 立即按己方颜色渲染棋盘（黑方开房时马上翻盘，而非等到第一步走子后）
-        render();
-        updateStatusDisplay();
     }
 
     join(code, asSpectator = false) {
@@ -6597,7 +6562,7 @@ const RULEBOOK_MARKUP = {
     'zh': `
 [tab:基本规则]
 # 奇美拉棋盘与成分体系
-奇美拉国际象棋采用 **12×8** 矩形扩展。初始双方各执 20 枚棋子。
+奇美拉国际象棋采用 **12×8** 矩形扩展。初始双方各执 24 枚棋子。
 [demo rows=8 cols=12 pieces="0,0,b,P;0,1,b,R;0,2,b,N;0,3,b,B;0,4,b,Q;0,5,b,P;0,6,b,P;0,7,b,K;0,8,b,B;0,9,b,N;0,10,b,R;0,11,b,P;1,0,b,P;1,1,b,P;1,2,b,P;1,3,b,P;1,4,b,P;1,5,b,P;1,6,b,P;1,7,b,P;1,8,b,P;1,9,b,P;1,10,b,P;1,11,b,P;6,0,w,P;6,1,w,P;6,2,w,P;6,3,w,P;6,4,w,P;6,5,w,P;6,6,w,P;6,7,w,P;6,8,w,P;6,9,w,P;6,10,w,P;6,11,w,P;7,0,w,P;7,1,w,R;7,2,w,N;7,3,w,B;7,4,w,Q;7,5,w,P;7,6,w,P;7,7,w,K;7,8,w,B;7,9,w,N;7,10,w,R;7,11,w,P" label="奇美拉国际象棋初始棋盘"]
 - 棋子包含单成分子（如 **P, N, B, R, Q, K**）与融合产生的双成分奇美拉复合体（如 **QN, BR, QK** 等）。
 - 棋子成分的法定价值序列为：
@@ -6631,7 +6596,7 @@ const RULEBOOK_MARKUP = {
 'en': `
 [tab:Basic Rules]
 # Chimera Board & Component System
-Chimera Chess is played on a **12×8** extended board. Each side starts with 20 pieces.
+Chimera Chess is played on a **12×8** extended board. Each side starts with 24 pieces.
 [demo rows=8 cols=12 pieces="0,0,b,P;0,1,b,R;0,2,b,N;0,3,b,B;0,4,b,Q;0,5,b,P;0,6,b,P;0,7,b,K;0,8,b,B;0,9,b,N;0,10,b,R;0,11,b,P;1,0,b,P;1,1,b,P;1,2,b,P;1,3,b,P;1,4,b,P;1,5,b,P;1,6,b,P;1,7,b,P;1,8,b,P;1,9,b,P;1,10,b,P;1,11,b,P;6,0,w,P;6,1,w,P;6,2,w,P;6,3,w,P;6,4,w,P;6,5,w,P;6,6,w,P;6,7,w,P;6,8,w,P;6,9,w,P;6,10,w,P;6,11,w,P;7,0,w,P;7,1,w,R;7,2,w,N;7,3,w,B;7,4,w,Q;7,5,w,P;7,6,w,P;7,7,w,K;7,8,w,B;7,9,w,N;7,10,w,R;7,11,w,P" label="Chimera Chess Initial Board"]
 - Pieces consist of single-component units (**P, N, B, R, Q, K**) and dual-component Chimera compounds (**QN, BR, QK**, etc.).
 - The official component value hierarchy is:
@@ -6665,7 +6630,7 @@ When both independent components of a Chimera can legally reach the same destina
     'fr': `
 [tab:Règles de base]
 # Échiquier Chimère & Système de Composants
-Les Échecs Chimère se jouent sur un échiquier étendu de **12×8**. Chaque camp dispose initialement de 20 pièces.
+Les Échecs Chimère se jouent sur un échiquier étendu de **12×8**. Chaque camp dispose initialement de 24 pièces.
 [demo rows=8 cols=12 pieces="0,0,b,P;0,1,b,R;0,2,b,N;0,3,b,B;0,4,b,Q;0,5,b,P;0,6,b,P;0,7,b,K;0,8,b,B;0,9,b,N;0,10,b,R;0,11,b,P;1,0,b,P;1,1,b,P;1,2,b,P;1,3,b,P;1,4,b,P;1,5,b,P;1,6,b,P;1,7,b,P;1,8,b,P;1,9,b,P;1,10,b,P;1,11,b,P;6,0,w,P;6,1,w,P;6,2,w,P;6,3,w,P;6,4,w,P;6,5,w,P;6,6,w,P;6,7,w,P;6,8,w,P;6,9,w,P;6,10,w,P;6,11,w,P;7,0,w,P;7,1,w,R;7,2,w,N;7,3,w,B;7,4,w,Q;7,5,w,P;7,6,w,P;7,7,w,K;7,8,w,B;7,9,w,N;7,10,w,R;7,11,w,P" label="Échiquier initial des Échecs Chimère"]
 - Les pièces comprennent des pièces simples (**P, N, B, R, Q, K**) et des composés Chimère à deux composants (**QN, BR, QK**, etc.).
 - L'échelle de valeur officielle des composants est :
@@ -6699,7 +6664,7 @@ Lorsque les deux composants d'une Chimère peuvent légalement atteindre la mêm
     'ru': `
 [tab:Основные правила]
 # Доска Химер и Система Компонентов
-Химерные шахматы используют расширенную доску **12×8**. В начале у каждой стороны по 20 фигур.
+Химерные шахматы используют расширенную доску **12×8**. В начале у каждой стороны по 24 фигур.
 [demo rows=8 cols=12 pieces="0,0,b,P;0,1,b,R;0,2,b,N;0,3,b,B;0,4,b,Q;0,5,b,P;0,6,b,P;0,7,b,K;0,8,b,B;0,9,b,N;0,10,b,R;0,11,b,P;1,0,b,P;1,1,b,P;1,2,b,P;1,3,b,P;1,4,b,P;1,5,b,P;1,6,b,P;1,7,b,P;1,8,b,P;1,9,b,P;1,10,b,P;1,11,b,P;6,0,w,P;6,1,w,P;6,2,w,P;6,3,w,P;6,4,w,P;6,5,w,P;6,6,w,P;6,7,w,P;6,8,w,P;6,9,w,P;6,10,w,P;6,11,w,P;7,0,w,P;7,1,w,R;7,2,w,N;7,3,w,B;7,4,w,Q;7,5,w,P;7,6,w,P;7,7,w,K;7,8,w,B;7,9,w,N;7,10,w,R;7,11,w,P" label="Начальная расстановка Химерных шахмат"]
 - Фигуры делятся на простые (**P, N, B, R, Q, K**) и двухкомпонентные составные Химеры (**QN, BR, QK** и др.).
 - Официальная иерархия ценности компонентов:
@@ -7043,6 +7008,9 @@ function openRulebookModal() {
 function resetGame(fromRemote = false) {
     // 预览模式下禁止新局：先退出预览再重置，避免 board/gameStateHistory 状态错乱
     if (previewState.active) exitPreview();
+    gameGen++;
+    isAnimating = false;
+    document.querySelectorAll('#boardFrame .anim-flying-piece').forEach(el => el.remove());
     clearTimeout(aiTimer);
     aiThinking = false;
     undoRequestPending = false;
@@ -7083,8 +7051,13 @@ function undoMove(fromRemote = false) {
         enPassantTarget = rec.enPassantTarget || null;
     } while (mode !== 'pvp' && mode !== 'online' && gameStateHistory.length > 0 && isAiTurn());
 
-    // 被撤销分支的旧计数必须丢弃，否则与重走的新分支叠加会虚增重复计数（误判和棋）
-    rebuildPositionCounts();
+    const rebuiltCounts = {};
+    for (const h of gameStateHistory) {
+        const k = positionKey(h.board, h.turn);
+        rebuiltCounts[k] = (rebuiltCounts[k] || 0) + 1;
+    }
+    positionCounts = rebuiltCounts;
+    bumpPosition();
     isGameOver = false;
     selectedSq = null;
     currentLegalMoves = [];
@@ -7162,7 +7135,7 @@ document.getElementById('btnReset').addEventListener('click', () => {
 });
 document.getElementById('btnUndo').addEventListener('click', () => undoMove(false));
 
-document.getElementById('btnStay').addEventListener('click', tryStay);
+document.getElementById('btnStay').addEventListener('click', () => tryStay(false));
 document.getElementById('btnCancelStep').addEventListener('click', cancelStep1);
 
 document.getElementById('btnOpenRules').addEventListener('click', openRulebookModal);
@@ -7440,14 +7413,14 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
         // 2. 标准全记法精确匹配
         for (const m of allMoves) {
-            const fullN = normNotation(buildNotation(m, curBoard, allMoves));
+            const fullN = normNotation(buildNotation(m, curBoard));
             if (fullN === clean) rawMatched.push(m);
         }
 
         // 3. 兵省略前缀匹配（如 e4 代替 Pe4）
         if (rawMatched.length === 0) {
             for (const m of allMoves) {
-                const fullN = normNotation(buildNotation(m, curBoard, allMoves));
+                const fullN = normNotation(buildNotation(m, curBoard));
                 if (fullN.startsWith('P') && fullN.slice(1) === clean) rawMatched.push(m);
             }
         }
@@ -7457,12 +7430,8 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
             const mPiece = clean.match(/^([PNBRQK]+)(\+?|x?)([a-l]?[1-8]?)(x?|\+?)([a-l][1-8])$/);
             if (mPiece) {
                 const pCode = mPiece[1];
-                const sep1 = mPiece[2] || '', sep2 = mPiece[4] || '';
                 const fromHint = mPiece[3] || '';
                 const destName = mPiece[5];
-                // 符号严格校验（与 buildNotation 同一套语义）：x ⇔ 吃子、+ ⇔ 融合、无符号 ⇔ 安静着法。
-                // 由此 Rxh7 与 Rh7、N+e2 与 Ne2 不再可互换
-                const tokLink = (sep1 === 'x' || sep2 === 'x') ? 'x' : ((sep1 === '+' || sep2 === '+') ? '+' : '');
 
                 for (const m of allMoves) {
                     const p = curBoard[m.from[0]][m.from[1]];
@@ -7471,9 +7440,6 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
                     const destSq = posToName(m.to[0], m.to[1]);
                     if (destSq !== destName) continue;
-
-                    const mLink = m.isFusion ? '+' : (m.isCapture ? 'x' : '');
-                    if (mLink !== tokLink) continue;
 
                     if (fromHint) {
                         const fromSq = posToName(m.from[0], m.from[1]);
@@ -7572,7 +7538,7 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
         let prev; do { prev = text; text = text.replace(/\([^()]*\)/g, ' '); } while (text !== prev);
         const tokens = text.replace(/\[[^\]]*\]/g, ' ').replace(/\{[^}]*\}/g, ' ').replace(/;[^\r\n]*/g, ' ')
-            .replace(/\$\d+/g, ' ').replace(/\b[eE]\.[pP]\.?|\b[eE][pP]\b/g, ' ').replace(/\d+\s*\.+/g, ' ')
+            .replace(/\$\d+/g, ' ').replace(/\b[eE]\.?[pP]\.?\b/g, ' ').replace(/\d+\s*\.+/g, ' ')
             .replace(/\.{2,}/g, ' ').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim()
             .split(' ').filter(s => s && s !== '*' && !s.match(/^(1-0|0-1|½-½|1\/2-1\/2)$/));
 
@@ -7589,16 +7555,14 @@ document.getElementById('btnCopyLog').addEventListener('click', () => {
 
             const bB = cloneBoard(board), tB = turn, epB = enPassantTarget;
             enPassantTarget = applyMove(board, m);
-            // 与 commitMove 同口径：用走子前局面的合法着法表重建标准消歧义记谱
-            let n = buildNotation(m, bB, getAllLegalMoves(tB, bB, epB));
+            let n = buildNotation(m, bB);
             if (m.promoted) n += '=' + pieceCode(board[m.to[0]][m.to[1]].comps);
             lastMove = { from: m.from.slice(), mid: m.mid ? m.mid.slice() : null, to: m.to.slice() };
             if (m.type === 'castle' && m.rookFrom && m.rookTo) {
                 lastMove.rookFrom = m.rookFrom.slice(); lastMove.rookTo = m.rookTo.slice();
             }
             gameStateHistory.push({ board: bB, turn: tB, enPassantTarget: epB, notation: n, lastMove: Object.assign({}, lastMove) });
-            // 计数走子后的真实局面（行棋方已换为对手，与 commitMove 同一口径）
-            bumpPosition(board, turn === 'w' ? 'b' : 'w', enPassantTarget);
+            bumpPosition();
             turn = turn === 'w' ? 'b' : 'w';
             imported++;
         }
@@ -7683,11 +7647,11 @@ document.addEventListener('keydown', (e) => {
 currentLang = detectLanguage();
 document.getElementById('selLang').value = currentLang;
 initBoard();
-applyLoadedSettings();  // 从 localStorage 加载持久化设置（必须在首次 render 之前，否则刷新后主题/棋子要等一次点击才生效）
 bumpPosition();
 render();
 applyTranslations();
 checkEndConditions(false);
+applyLoadedSettings();  // 从 localStorage 加载持久化设置（计时模式/特效/主题/棋子样式）
 resetMoveTimer();  // 根据 applyLoadedSettings 设置的 timerMode 重置计时器（限时模式设置剩余时间）
 // 注意：不在此处 startMoveTimer()，改为第一步走子后才开始计时（见 commitMove / sync 处理）
 updateMoveTimerDisplay();  // 仅显示初始时间，不启动 interval
